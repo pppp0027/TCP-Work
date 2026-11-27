@@ -4,6 +4,7 @@ import io.github.tcpprobe.common.BusinessException;
 import io.github.tcpprobe.common.CancellationToken;
 import io.github.tcpprobe.common.ErrorCode;
 import io.github.tcpprobe.config.ProbeProperties;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.task.TaskRejectedException;
@@ -23,6 +24,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class ProbeBatchRunnerTest {
 
     private final ExecutorService pool = Executors.newFixedThreadPool(8);
+    private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    private final ProbeMetrics metrics = new ProbeMetrics(registry);
 
     @AfterEach
     void tearDown() {
@@ -46,8 +49,8 @@ class ProbeBatchRunnerTest {
             return ProbeResult.success(target, "127.0.0.1", 0.1, 25.0, 25.0);
         };
 
-        ProbeProperties properties = new ProbeProperties(2000, 10000, 2000, 200, 4, 8, 100, 30000);
-        ProbeBatchRunner runner = new ProbeBatchRunner(fakeProber, pool, properties);
+        ProbeProperties properties = properties(4, 30000, true);
+        ProbeBatchRunner runner = new ProbeBatchRunner(fakeProber, pool, properties, metrics);
         List<ProbeTarget> targets = IntStream.range(0, 20)
                 .mapToObj(i -> new ProbeTarget("host" + i + ".example.com", 443))
                 .toList();
@@ -70,9 +73,52 @@ class ProbeBatchRunnerTest {
                     throw new AssertionError("must not be called");
                 },
                 pool,
-                ProbeProperties.defaults());
+                ProbeProperties.defaults(),
+                metrics);
 
         assertThat(runner.run(List.of(), 1000, null)).isEmpty();
+    }
+
+    @Test
+    void deduplicatesIdenticalTargetsInBatch() {
+        AtomicInteger calls = new AtomicInteger();
+        TcpProber fakeProber = (target, options) -> {
+            calls.incrementAndGet();
+            return ProbeResult.success(target, "127.0.0.1", 0.1, 0.2, 0.3);
+        };
+        ProbeBatchRunner runner = new ProbeBatchRunner(fakeProber, pool, properties(4, 30000, true), metrics);
+        ProbeTarget a = new ProbeTarget("example.com", 443);
+        ProbeTarget b = new ProbeTarget("example.org", 443);
+        List<ProbeTarget> targets = List.of(a, b, a, b, a);
+        AtomicInteger progress = new AtomicInteger();
+
+        List<ProbeResult> results = runner.run(targets, 1000, ignored -> progress.incrementAndGet());
+
+        assertThat(calls.get()).isEqualTo(2);
+        assertThat(results).hasSize(5);
+        assertThat(results).extracting(ProbeResult::host)
+                .containsExactly("example.com", "example.org", "example.com", "example.org", "example.com");
+        assertThat(progress.get()).isEqualTo(5);
+        assertThat(registry.get("probe.deduped").counter().count()).isEqualTo(3.0);
+    }
+
+    @Test
+    void doesNotDeduplicateWhenDisabled() {
+        AtomicInteger calls = new AtomicInteger();
+        TcpProber fakeProber = (target, options) -> {
+            calls.incrementAndGet();
+            return ProbeResult.success(target, "127.0.0.1", 0.1, 0.2, 0.3);
+        };
+        ProbeBatchRunner runner = new ProbeBatchRunner(fakeProber, pool, properties(4, 30000, false), metrics);
+        List<ProbeTarget> targets = List.of(
+                new ProbeTarget("example.com", 443),
+                new ProbeTarget("example.com", 443));
+
+        List<ProbeResult> results = runner.run(targets, 1000, null);
+
+        assertThat(calls.get()).isEqualTo(2);
+        assertThat(results).hasSize(2);
+        assertThat(registry.get("probe.deduped").counter().count()).isZero();
     }
 
     @Test
@@ -85,8 +131,8 @@ class ProbeBatchRunnerTest {
             }
             return ProbeResult.success(target, "127.0.0.1", 0.1, 300.0, 300.0);
         };
-        ProbeProperties properties = new ProbeProperties(2000, 10000, 2000, 200, 2, 8, 100, 100);
-        ProbeBatchRunner runner = new ProbeBatchRunner(slowProber, pool, properties);
+        ProbeProperties properties = new ProbeProperties(2000, 10000, 2000, 200, 2, 8, 100, 100, true, false);
+        ProbeBatchRunner runner = new ProbeBatchRunner(slowProber, pool, properties, metrics);
         List<ProbeTarget> targets = IntStream.range(0, 4)
                 .mapToObj(i -> new ProbeTarget("host" + i + ".example.com", 443))
                 .toList();
@@ -109,7 +155,8 @@ class ProbeBatchRunnerTest {
                     throw new AssertionError("must not be called");
                 },
                 pool,
-                ProbeProperties.defaults());
+                ProbeProperties.defaults(),
+                metrics);
         List<ProbeTarget> targets = List.of(
                 new ProbeTarget("a.example.com", 443),
                 new ProbeTarget("b.example.com", 443));
@@ -133,8 +180,8 @@ class ProbeBatchRunnerTest {
             }
             return ProbeResult.success(target, "127.0.0.1", 0.1, 500.0, 500.0);
         };
-        ProbeProperties properties = new ProbeProperties(2000, 10000, 2000, 200, 2, 8, 100, 30000);
-        ProbeBatchRunner runner = new ProbeBatchRunner(slowProber, pool, properties);
+        ProbeProperties properties = new ProbeProperties(2000, 10000, 2000, 200, 2, 8, 100, 30000, true, false);
+        ProbeBatchRunner runner = new ProbeBatchRunner(slowProber, pool, properties, metrics);
         CancellationToken cancellation = new CancellationToken();
         List<ProbeTarget> targets = IntStream.range(0, 4)
                 .mapToObj(i -> new ProbeTarget("host" + i + ".example.com", 443))
@@ -170,10 +217,16 @@ class ProbeBatchRunnerTest {
         ProbeBatchRunner runner = new ProbeBatchRunner(
                 (target, options) -> ProbeResult.success(target, "127.0.0.1", 0.1, 0.1, 0.2),
                 rejecting,
-                ProbeProperties.defaults());
+                ProbeProperties.defaults(),
+                metrics);
 
         assertThatThrownBy(() -> runner.run(List.of(new ProbeTarget("example.com", 443)), 1000, null))
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.code()).isEqualTo(ErrorCode.CAPACITY_EXCEEDED));
+    }
+
+    private static ProbeProperties properties(int batchParallelism, int batchDeadlineMs, boolean dedupeBatch) {
+        return new ProbeProperties(2000, 10000, 2000, 200, batchParallelism, 8, 100,
+                batchDeadlineMs, dedupeBatch, false);
     }
 }

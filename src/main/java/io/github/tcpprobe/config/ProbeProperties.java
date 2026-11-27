@@ -23,11 +23,13 @@ public record ProbeProperties(
         @DefaultValue("16") @Min(1) int batchParallelism,
         @DefaultValue("128") @Min(1) int globalMaxConcurrency,
         @DefaultValue("1000") @Min(1) int queueCapacity,
-        @DefaultValue("30000") @Min(1000) int batchDeadlineMs
+        @DefaultValue("30000") @Min(1000) int batchDeadlineMs,
+        @DefaultValue("true") boolean dedupeBatch,
+        @DefaultValue("false") boolean singleFlightEnabled
 ) {
 
     /** Convenience factory for unit tests and documentation examples. */
     public static ProbeProperties defaults() {
-        return new ProbeProperties(2000, 10000, 2000, 200, 16, 128, 1000, 30000);
+        return new ProbeProperties(2000, 10000, 2000, 200, 16, 128, 1000, 30000, true, false);
     }
 }

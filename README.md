@@ -8,11 +8,12 @@
 - 异步接口：大批量任务提交到后台执行，返回 `taskId`，轮询获取进度与结果
 - 任务取消：`DELETE /api/v1/tasks/{id}`，协作式取消；未完成目标标记 `ABORTED`，任务进入 `CANCELLED`
 - 目标安全策略：可选 `DENY`/`ALLOW` + CIDR；DNS 解析后按实际 IP 过滤，防 SSRF / DNS rebinding
+- 请求合并：批内去重默认开启；跨请求 single-flight 可配置，重复目标只发一次连接
 - 批量探测：一次最多 200 个目标（可配置），结果顺序与输入一致
 - 限流：自研令牌桶，按 `X-API-Key` 或客户端 IP 限流，超限返回 `429 + Retry-After`
 - 可观测：结构化日志 + traceId、Micrometer 指标、Prometheus 端点、健康检查
 - API 契约：手写 OpenAPI 3，运行时 `/openapi.yaml`；契约漂移测试防止文档与接口脱节
-- 工程化：Maven Wrapper、Docker 多阶段构建、Docker Compose、Makefile、CI、134 个自动化测试
+- 工程化：Maven Wrapper、Docker 多阶段构建、Docker Compose、Makefile、CI、141 个自动化测试
 
 详细设计、取舍与常见问题见 **[docs/DESIGN.md](docs/DESIGN.md)**；
 后续迭代的增强设计（任务取消已实现；请求合并、目标策略待实现）见
@@ -229,6 +230,27 @@ curl -sS -X POST http://localhost:8080/api/v1/probes \
 - 内置列表覆盖回环、私网、CGNAT、链路本地、组播、保留段与常见 IPv6 本地段；
 - 自定义列表通过 YAML 或 `SPRING_APPLICATION_JSON` 覆盖，非法 CIDR 会导致启动失败。
 
+### 请求合并（single-flight）
+
+**批内去重**（默认开启）：同一请求内完全相同的 `(host, port)` 只实际探测一次，
+结果复制到每个输入位置并保持顺序；`probe_deduped_total` 记录被跳过的探测数。
+
+**跨请求 single-flight**（默认关闭）：
+
+```bash
+PROBE_SINGLE_FLIGHT_ENABLED=true ./mvnw spring-boot:run
+```
+
+- 并发的相同 `(host, port, timeoutMs)` 探测只有一个 **leader** 真正发起连接，
+  其余 **follower** 等待同一结果；
+- leader 在自己的线程同步执行，**不会**把真实探测再次提交到同一线程池（避免线程饥饿/死锁）；
+- follower 有界等待（`timeoutMs + 500ms`），超时返回 `ABORTED`，不会永久悬挂；
+- leader 失败时 follower 得到 `IO_ERROR`；
+- 合并节省的是**出站连接**，不是线程：等待中的 follower 会占用一个探测线程；
+- 只合并**在途**探测，不缓存结果；短 TTL 缓存未实现。
+
+指标：`probe_coalesced_total`、`probe_singleflight_active`。
+
 ### 错误响应（RFC 9457 Problem Details）
 
 ```http
@@ -301,6 +323,8 @@ done
 | `probe.global-max-concurrency` | `PROBE_GLOBAL_MAX_CONCURRENCY` | `128` | 进程级探测线程数 |
 | `probe.queue-capacity` | `PROBE_QUEUE_CAPACITY` | `1000` | 探测线程池队列长度 |
 | `probe.batch-deadline-ms` | `PROBE_BATCH_DEADLINE_MS` | `30000` | 单批次总 deadline |
+| `probe.dedupe-batch` | `PROBE_DEDUPE_BATCH` | `true` | 批内相同目标只探测一次 |
+| `probe.single-flight-enabled` | `PROBE_SINGLE_FLIGHT_ENABLED` | `false` | 跨请求合并同一目标的在途探测 |
 | `probe.target-policy.mode` | `PROBE_TARGET_POLICY_MODE` | `OFF` | `OFF` / `DENY` / `ALLOW` |
 | `probe.target-policy.deny-cidrs` | YAML / `SPRING_APPLICATION_JSON` | 内置私网列表 | `DENY` 模式使用的 CIDR 列表 |
 | `probe.target-policy.allow-cidrs` | YAML / `SPRING_APPLICATION_JSON` | 空 | `ALLOW` 模式使用的 CIDR 列表 |
@@ -375,7 +399,7 @@ tcp-probe-service/
 ./mvnw test
 ```
 
-当前共 **134** 个测试，全部通过：
+当前共 **141** 个测试，全部通过：
 
 | 测试类 | 数量 | 覆盖内容 |
 | --- | --- | --- |
@@ -386,7 +410,8 @@ tcp-probe-service/
 | `SocketTcpProberTest` | 7 | 成功/拒绝/DNS 失败、策略拦截、多地址过滤、IPv6 回环、指标 |
 | `CidrTest` | 6 | IPv4/IPv6 CIDR、前缀边界、host bits 掩码、mapped IPv6 |
 | `TargetPolicyTest` | 5 | OFF/DENY/ALLOW、混合地址过滤、非法 CIDR |
-| `ProbeBatchRunnerTest` | 6 | 顺序、并行度、进度回调、deadline 截断、饱和 503、协作式取消 |
+| `ProbeBatchRunnerTest` | 8 | 顺序、并行度、进度、deadline、饱和 503、取消、批内去重 |
+| `SingleFlightProberTest` | 5 | 并发合并、不同预算不合并、失败传播、关闭直通、key 归一化 |
 | `InMemoryTaskStoreTest` | 3 | TTL 清理、运行中任务保留、容量淘汰 |
 | `ProbeTaskTest` | 7 | `COMPLETED` / `PARTIAL` / `FAILED` / `CANCELLED` 状态机与竞态 |
 | `TaskServiceTest` | 6 | 提交饱和、正常完成、取消 PENDING/RUNNING/终态、任务不存在 |
@@ -406,6 +431,8 @@ tcp-probe-service/
 - **单实例内存存储**：任务随进程重启丢失，限流按单实例计数。多实例部署需替换为 Redis。
 - **IPv6 zone id**：支持 `fe80::1%eth0` 这类字面量，但实际可达性取决于本机接口与路由；
   语法校验通过不代表链路可用。
+- **single-flight 默认关闭**：开启后 follower 会占用一个探测线程等待 leader；
+  只合并在途探测，不缓存结果（TTL 缓存未实现）。
 - **DNS 解析线程不可中断**：`cancel(true)` 后原生 resolver 仍可能占住线程；线程池固定 16 且队列有界，
   影响可控，文档已标注。
 - **取消是协作式的**：`DELETE` 后任务会在 ~100ms 内进入 `CANCELLED`，但已经阻塞在 `Socket.connect`

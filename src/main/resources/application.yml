@@ -26,6 +26,10 @@ probe:
   global-max-concurrency: ${PROBE_GLOBAL_MAX_CONCURRENCY:128}
   queue-capacity: ${PROBE_QUEUE_CAPACITY:1000}
   batch-deadline-ms: ${PROBE_BATCH_DEADLINE_MS:30000}
+  # Intra-batch dedupe is a pure optimization. Cross-request single-flight is off by
+  # default because it shares one outbound probe between concurrent callers.
+  dedupe-batch: ${PROBE_DEDUPE_BATCH:true}
+  single-flight-enabled: ${PROBE_SINGLE_FLIGHT_ENABLED:false}
   # SSRF / DNS-rebinding guard. OFF by default so a fresh clone can probe loopback;
   # set PROBE_TARGET_POLICY_MODE=DENY to apply the deny list below.
   target-policy:

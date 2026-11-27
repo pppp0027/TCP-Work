@@ -229,6 +229,31 @@ zone id（`fe80::1%eth0`）。
 `ProbeRequestNormalizer` 在构造 `ProbeTarget` 前去掉方括号，探测层只处理裸字面量。
 zone id 的实际可达性取决于本机接口，语法通过不代表链路可用。
 
+### 5.7 请求合并（single-flight）
+
+两层优化：
+
+**批内去重**（`probe.dedupe-batch=true`，默认开）：同一批次内相同 `(host, port, timeout)`
+只探测一次，结果按索引复制回每个输入位置；listener 会按输入数量展开，任务进度仍以输入
+目标计数。key 对 hostname 做小写与去尾点归一化；IPv6 保留原样（zone id 大小写敏感）。
+
+**跨请求 single-flight**（`probe.single-flight-enabled=false`，默认关）：
+`SingleFlightProber` 装饰真实探测器，使用 leader-follower：
+
+1. 第一个调用者通过 `putIfAbsent` 成为 leader，在自己的线程同步执行探测；
+2. 其余相同 key 的调用者成为 follower，等待 leader 的 `CompletableFuture`；
+3. leader 完成后立即移除 key；follower 有界等待 `timeoutMs + 500ms`；
+4. leader 异常 → follower 得到 `IO_ERROR`；follower 超时 → `ABORTED`。
+
+**为什么不在 leader 里再次 submit 到探测线程池**：如果所有 worker 都在等待排在自己
+后面的任务，会线程饥饿甚至死锁。leader 必须在自己线程完成真实探测。
+
+**代价**：follower 等待时会占用一个探测线程，因此合并节省的是出站连接，不是线程；
+只合并**在途**探测，不做结果缓存（可选 TTL 缓存未实现）。
+
+配置：`probe.dedupe-batch`、`probe.single-flight-enabled`。
+指标：`probe_deduped_total`、`probe_coalesced_total`、`probe_singleflight_active`。
+
 ---
 
 ## 6. 并发模型与背压
@@ -508,11 +533,14 @@ O(n log n) 的淘汰只在容量触顶时发生，是对“零外部依赖”的
 | `probe_requests_total` | Counter | `status` | 各状态探测数量 |
 | `probe_duration_seconds` | Timer | `status` | 探测耗时分布 |
 | `probe_inflight` | Gauge | - | 当前执行中的探测数 |
+| `probe_deduped_total` | Counter | - | 批内去重跳过的探测数 |
+| `probe_coalesced_total` | Counter | - | 加入在途探测的 follower 数 |
+| `probe_singleflight_active` | Gauge | - | 当前 leader 探测数 |
 | `task_cancel_requests_total` | Counter | - | 取消请求数 |
 | `task_cancelled_total` | Counter | - | 进入 `CANCELLED` 的任务数 |
 | `task_cancel_latency_seconds` | Timer | - | 从取消请求到 `CANCELLED` 的耗时 |
 
-标签基数固定为 9 个状态值，预注册 Counter/Timer，避免每次探测查表。
+标签基数固定为 10 个状态值，预注册 Counter/Timer，避免每次探测查表。
 Actuator 暴露 `health,info,metrics,prometheus`。
 
 ### 10.3 健康检查
@@ -550,7 +578,8 @@ Actuator 暴露 `health,info,metrics,prometheus`。
 | 纯单元 | `CidrTest` | IPv4/IPv6 CIDR、前缀边界、host bits 掩码、mapped IPv6 |
 | 纯单元 | `TargetPolicyTest` | `OFF`/`DENY`/`ALLOW`、混合地址过滤、非法 CIDR |
 | 组件 | `SocketTcpProberTest` | 成功/拒绝；mock DNS 验证 `DNS_FAILURE`/`DNS_TIMEOUT`；策略拦截、多地址过滤、IPv6 回环 |
-| 组件 | `ProbeBatchRunnerTest` | 顺序、并发上限、进度回调、deadline 截断、饱和 503、协作式取消 |
+| 组件 | `ProbeBatchRunnerTest` | 顺序、并发上限、进度、deadline、饱和 503、取消、批内去重 |
+| 组件 | `SingleFlightProberTest` | 并发合并、不同预算不合并、失败传播、关闭直通、key 归一化 |
 | 组件 | `TaskServiceTest` | 提交饱和 → `503`、正常完成、取消 PENDING/RUNNING/终态、任务不存在 |
 | 端到端 | `ProbeApiIntegrationTest` | 随机端口启动完整应用，真实 HTTP 验证同步/异步/校验/畸形 JSON/404/DELETE 幂等 |
 | 端到端 | `RateLimitIntegrationTest` | 低容量配置下验证 429、`Retry-After`、API Key 分桶隔离、健康端点不受影响 |
@@ -563,13 +592,14 @@ Actuator 暴露 `health,info,metrics,prometheus`。
 - **不依赖外网**：连接测试全部指向本地回环地址；
 - **DNS 失败用 mock**：本机 WSL 的 DNS 会把 `.invalid` 通配解析到 `198.18.0.14`，
   真实 DNS 失败无法稳定复现，因此对解析器做 mock，验证的是错误映射逻辑；
-- 时间等待只出现在并发交叠、异步轮询与取消分片测试中（25ms / 50ms / 20ms，以及
-  deadline 用例的 300ms、取消用例的 500ms–1s 慢探测器）；限流和 TTL 测试均通过注入时钟完成。
+- 时间等待只出现在并发交叠、异步轮询、取消分片与 single-flight 聚合测试中
+  （10ms / 20ms / 25ms / 50ms，以及 deadline 用例的 300ms、取消用例的 500ms–1s 慢探测器）；
+  限流和 TTL 测试均通过注入时钟完成。
 
 运行：
 
 ```bash
-./mvnw test     # 134 tests
+./mvnw test     # 141 tests
 ```
 
 ---
@@ -633,6 +663,12 @@ Actuator 暴露 `health,info,metrics,prometheus`。
 - **决策**：手写 `static/openapi.yaml`；用 SnakeYAML + `RequestMappingHandlerMapping`
   做路径/方法/枚举的契约测试。
 - **代价**：spec 需手工维护；换来零运行时依赖，且 CI 能发现接口与文档脱节。
+
+### ADR-012 请求合并采用 leader-follower
+- **背景**：重复目标会放大出站连接；把真实探测二次提交到同一线程池可能线程饥饿。
+- **决策**：批内去重默认开启；跨请求 single-flight 默认关闭，leader 在调用线程同步探测，
+  follower 有界等待同一 future。
+- **代价**：follower 占用一个探测线程；换来减少重复连接且没有死锁风险。
 
 ---
 
@@ -723,6 +759,11 @@ Tomcat 停止接收新请求并等待进行中的请求；线程池 `waitForTask
 `OpenApiContractTest` 用 MVC 的映射表与契约做双向比对，足以在 CI 中发现“加了接口没写文档”
 或“删了接口没删文档”，同时校验状态枚举和错误码是否同步。
 
+**Q20：single-flight 为什么默认关闭？合并会带来什么代价？**
+它把同一目标的“每个请求各发一次连接”变成“共享一次连接”，属于可观测的行为变化；
+follower 在等待期间占用探测线程，节省的是连接数而不是线程数。默认关闭、按需开启更稳妥。
+批内去重不受此影响，默认开启。
+
 ---
 
 ## 15. 已知限制
@@ -738,6 +779,8 @@ Tomcat 停止接收新请求并等待进行中的请求；线程池 `waitForTask
    才释放线程（最长 `timeoutMs`，上限 10s）。
 9. OpenAPI 契约测试校验路径、方法、枚举与错误码，不做完整的 JSON Schema 校验；
    完整校验需要额外的校验器依赖。
+10. single-flight 默认关闭；开启后 follower 占用探测线程等待，且只合并在途探测，
+    不缓存结果（短 TTL 缓存未实现）。
 
 ## 16. 演进路线
 

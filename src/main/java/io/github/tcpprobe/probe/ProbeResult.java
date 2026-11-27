@@ -35,6 +35,18 @@ public record ProbeResult(
                 0.0, 0.0, 0.0, truncate(message));
     }
 
+    /**
+     * Returns this result attributed to another input target. Used when duplicate
+     * targets share one probe so every response entry keeps its original host/port.
+     */
+    public ProbeResult withTarget(ProbeTarget target) {
+        if (target.host().equals(host) && target.port() == port) {
+            return this;
+        }
+        return new ProbeResult(target.host(), target.port(), status, reachable, ip,
+                dnsMs, connectMs, totalMs, message);
+    }
+
     private static double round(double value) {
         return Math.round(value * 100.0) / 100.0;
     }

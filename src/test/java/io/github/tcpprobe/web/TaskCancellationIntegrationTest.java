@@ -26,7 +26,12 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "ratelimit.enabled=false")
+        properties = {
+                "ratelimit.enabled=false",
+                // Keep this context free of the primary SingleFlightProber bean so the
+                // slow @Primary test prober is unambiguous, even if the shell exports it.
+                "probe.single-flight-enabled=false"
+        })
 @Import(TaskCancellationIntegrationTest.SlowProberConfig.class)
 class TaskCancellationIntegrationTest {
 

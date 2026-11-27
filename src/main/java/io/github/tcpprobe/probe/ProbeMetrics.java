@@ -21,6 +21,7 @@ public class ProbeMetrics {
     private final Map<ProbeStatus, Counter> counters = new EnumMap<>(ProbeStatus.class);
     private final Map<ProbeStatus, Timer> timers = new EnumMap<>(ProbeStatus.class);
     private final AtomicInteger inFlight = new AtomicInteger();
+    private final Counter deduped;
 
     public ProbeMetrics(MeterRegistry registry) {
         for (ProbeStatus status : ProbeStatus.values()) {
@@ -37,6 +38,15 @@ public class ProbeMetrics {
         Gauge.builder("probe.inflight", inFlight, AtomicInteger::get)
                 .description("Probes currently executing")
                 .register(registry);
+        this.deduped = Counter.builder("probe.deduped")
+                .description("Targets skipped by intra-batch deduplication")
+                .register(registry);
+    }
+
+    public void recordDeduped(int count) {
+        if (count > 0) {
+            deduped.increment(count);
+        }
     }
 
     public void probeStarted() {

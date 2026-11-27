@@ -10,7 +10,9 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -19,6 +21,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 /**
@@ -32,13 +35,18 @@ import java.util.function.Consumer;
  *       so an HTTP thread or task worker is never held longer than the deadline.</li>
  * </ol>
  *
+ * <p>Identical targets inside one batch are probed once and the result is copied to
+ * every input position ({@code probe.dedupe-batch}, enabled by default). The copy keeps
+ * each input's original host spelling. If dedupe is disabled the batch behaves exactly
+ * as before.
+ *
  * <p>Cancellation is cooperative. Time is waited in short slices so a cancellation
  * request is observed within {@link #CANCELLATION_POLL_MILLIS} even while a future is
  * still running. Completed probes keep their real result; unfinished probes are
  * reported as {@code ABORTED} with a "cancelled by client" message.
  *
- * <p>Results always preserve input order. The listener is invoked once per finalized
- * result and is used by async tasks to update their progress counter.
+ * <p>Results always preserve input order. The listener is invoked once per input target
+ * (duplicates included) and is used by async tasks to update their progress counter.
  */
 @Service
 public class ProbeBatchRunner {
@@ -51,13 +59,16 @@ public class ProbeBatchRunner {
     private final TcpProber prober;
     private final Executor probeExecutor;
     private final ProbeProperties properties;
+    private final ProbeMetrics metrics;
 
     public ProbeBatchRunner(TcpProber prober,
                             @Qualifier("probeExecutor") Executor probeExecutor,
-                            ProbeProperties properties) {
+                            ProbeProperties properties,
+                            ProbeMetrics metrics) {
         this.prober = prober;
         this.probeExecutor = probeExecutor;
         this.properties = properties;
+        this.metrics = metrics;
     }
 
     public List<ProbeResult> run(List<ProbeTarget> targets, int timeoutMs, Consumer<ProbeResult> listener) {
@@ -69,6 +80,59 @@ public class ProbeBatchRunner {
         if (targets.isEmpty()) {
             return List.of();
         }
+        if (properties.dedupeBatch()) {
+            return runDeduplicated(targets, timeoutMs, listener, cancellation);
+        }
+        return runUnique(targets, timeoutMs, listener, cancellation);
+    }
+
+    /**
+     * Removes duplicate targets before probing, then maps each unique result back to
+     * every input position. Listener events are expanded to one per input target so
+     * task progress remains a count of input targets, not unique probes.
+     */
+    private List<ProbeResult> runDeduplicated(List<ProbeTarget> targets, int timeoutMs,
+                                              Consumer<ProbeResult> listener,
+                                              CancellationToken cancellation) {
+        ProbeOptions options = ProbeOptions.of(timeoutMs, properties.dnsTimeoutMs());
+        Map<ProbeKey, Integer> indexByKey = new LinkedHashMap<>();
+        List<ProbeTarget> uniqueTargets = new ArrayList<>();
+        List<List<ProbeTarget>> inputsByUnique = new ArrayList<>();
+        int[] uniqueIndexForInput = new int[targets.size()];
+
+        for (int i = 0; i < targets.size(); i++) {
+            ProbeTarget target = targets.get(i);
+            ProbeKey key = ProbeKey.of(target, options);
+            Integer uniqueIndex = indexByKey.get(key);
+            if (uniqueIndex == null) {
+                uniqueIndex = uniqueTargets.size();
+                indexByKey.put(key, uniqueIndex);
+                uniqueTargets.add(target);
+                inputsByUnique.add(new ArrayList<>());
+            }
+            inputsByUnique.get(uniqueIndex).add(target);
+            uniqueIndexForInput[i] = uniqueIndex;
+        }
+        metrics.recordDeduped(targets.size() - uniqueTargets.size());
+
+        AtomicInteger listenerCursor = new AtomicInteger();
+        Consumer<ProbeResult> uniqueListener = listener == null ? null : result -> {
+            int index = listenerCursor.getAndIncrement();
+            for (ProbeTarget input : inputsByUnique.get(index)) {
+                listener.accept(result.withTarget(input));
+            }
+        };
+
+        List<ProbeResult> uniqueResults = runUnique(uniqueTargets, timeoutMs, uniqueListener, cancellation);
+        List<ProbeResult> results = new ArrayList<>(targets.size());
+        for (int i = 0; i < targets.size(); i++) {
+            results.add(uniqueResults.get(uniqueIndexForInput[i]).withTarget(targets.get(i)));
+        }
+        return results;
+    }
+
+    private List<ProbeResult> runUnique(List<ProbeTarget> targets, int timeoutMs,
+                                        Consumer<ProbeResult> listener, CancellationToken cancellation) {
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(properties.batchDeadlineMs());
         ProbeOptions options = ProbeOptions.of(timeoutMs, properties.dnsTimeoutMs());
         Semaphore permits = new Semaphore(properties.batchParallelism());

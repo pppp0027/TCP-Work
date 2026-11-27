@@ -70,6 +70,8 @@ ratelimit ──▶ common/config
 - **禁止**在任务内部阻塞等待 permit（会导致线程饥饿）。
 - **取消**：`RUNNING → 终态` 只能由 worker 发布；`cancel` 只设置 `CancellationToken`；
   等待结果必须 100ms 分片检查令牌，禁止一次 `Future.get(整个 deadline)`。
+- **请求合并**：single-flight 必须 leader-follower，leader 在调用线程同步执行；
+  禁止把真实探测二次提交到同一探测线程池（会线程饥饿）。默认关闭，批内去重默认开启。
 - **禁止**使用无界队列、无限等待、`CompletableFuture` 默认 ForkJoinPool。
 - 异步统一走显式线程池；不要使用 `@Async` 隐藏线程配置。
 - 新增阻塞点必须写明：线程池、队列上限、超时、饱和行为。
@@ -101,6 +103,7 @@ ratelimit ──▶ common/config
   （端口 `1..65535`、`timeoutMs >= 100`、协议批量 `<= 500`）。
 - 新增配置必须有安全默认值，保证零配置可启动。
 - 目标策略默认 `OFF`；CIDR 列表在启动时解析，非法值直接启动失败。
+- 请求合并：批内去重默认开启；跨请求 single-flight 默认关闭。
 
 ## 8. 测试约定
 
@@ -127,7 +130,7 @@ ratelimit ──▶ common/config
 ## 10. 常用命令
 
 ```bash
-./mvnw test                  # 运行全部测试（当前 134 个）
+./mvnw test                  # 运行全部测试（当前 141 个）
 ./mvnw spring-boot:run       # 本地启动 :8080
 ./scripts/smoke-test.sh      # 端到端验证（服务需已启动）
 docker compose up --build -d # 容器方式启动
@@ -156,5 +159,7 @@ docker compose down
   测试 74 → 88。
 - ✅ **P1-D（已完成）**：IPv6 字面量（裸/方括号/zone id，纯字符串解析）。测试 88 → 131。
 - ✅ **P1-E（已完成）**：OpenAPI 3 契约 + 漂移测试（路径/方法/枚举/错误码）。测试 131 → 134。
-- **P1**：请求合并（single-flight）；客户端并发舱壁（可选）。
+- ✅ **P1-B（已完成）**：请求合并（批内去重 + 跨请求 single-flight，leader-follower）。
+  测试 134 → 141。
+- **P1（可选）**：客户端并发舱壁；短 TTL 结果缓存。
 - **P2**：API Key 鉴权；SQLite/Redis 持久化；分布式限流与任务队列；ICMP/HTTP 探测器。

@@ -213,6 +213,22 @@ JDK 的 `InetAddress.getAllByName` **没有超时参数**，直接调用可能�
 - 耗时以毫秒返回，保留两位小数；
 - `totalMs >= connectMs + dnsMs`（通常还有少量调度开销）。
 
+### 5.6 IPv6 字面量
+
+`HostValidator` 接受 hostname、IPv4 与 IPv6 字面量；IPv6 可以是裸形式、方括号形式或带
+zone id（`fe80::1%eth0`）。
+
+校验由 `Ipv6Literal` 完成，**纯字符串解析，不触发 DNS**：
+
+- 去掉可选的 `[..]`；
+- 只允许一个 `%zone`，zone 由字母数字和 `._-` 组成；
+- 支持 `::` 压缩；压缩时组数必须 `< 8`，不压缩时必须恰好 8 组；
+- 支持最后 32 位的 IPv4 内嵌（`::ffff:192.0.2.1`），且只能出现在地址末尾；
+- 每组为 1–4 位十六进制。
+
+`ProbeRequestNormalizer` 在构造 `ProbeTarget` 前去掉方括号，探测层只处理裸字面量。
+zone id 的实际可达性取决于本机接口，语法通过不代表链路可用。
+
 ---
 
 ## 6. 并发模型与背压
@@ -510,13 +526,15 @@ Actuator 暴露 `health,info,metrics,prometheus`。
 
 | 层次 | 测试 | 说明 |
 | --- | --- | --- |
-| 纯单元 | `HostValidatorTest` | 主机名/IPv4/纯数字点分边界，30 个用例 |
+| 纯单元 | `HostValidatorTest` | 主机名/IPv4/IPv6/方括号/zone id 与边界，43 个用例 |
+| 纯单元 | `Ipv6LiteralTest` | 压缩形式、内嵌 IPv4、zone id、组数与非法字符 |
+| 纯单元 | `ProbeRequestNormalizerTest` | IPv6 方括号归一化、timeout 解析 |
 | 纯单元 | `TokenBucketTest` | 注入时钟，无 sleep，覆盖突发/补充/上限/Retry-After |
 | 纯单元 | `InMemoryTaskStoreTest` | 固定时钟验证 TTL、遗留任务、容量淘汰 |
 | 纯单元 | `ProbeTaskTest` | `COMPLETED` / `PARTIAL` / `FAILED` / `CANCELLED` 状态机与状态所有权 |
 | 纯单元 | `CidrTest` | IPv4/IPv6 CIDR、前缀边界、host bits 掩码、mapped IPv6 |
 | 纯单元 | `TargetPolicyTest` | `OFF`/`DENY`/`ALLOW`、混合地址过滤、非法 CIDR |
-| 组件 | `SocketTcpProberTest` | 成功/拒绝；mock DNS 验证 `DNS_FAILURE`/`DNS_TIMEOUT`；策略拦截与多地址过滤 |
+| 组件 | `SocketTcpProberTest` | 成功/拒绝；mock DNS 验证 `DNS_FAILURE`/`DNS_TIMEOUT`；策略拦截、多地址过滤、IPv6 回环 |
 | 组件 | `ProbeBatchRunnerTest` | 顺序、并发上限、进度回调、deadline 截断、饱和 503、协作式取消 |
 | 组件 | `TaskServiceTest` | 提交饱和 → `503`、正常完成、取消 PENDING/RUNNING/终态、任务不存在 |
 | 端到端 | `ProbeApiIntegrationTest` | 随机端口启动完整应用，真实 HTTP 验证同步/异步/校验/畸形 JSON/404/DELETE 幂等 |
@@ -535,7 +553,7 @@ Actuator 暴露 `health,info,metrics,prometheus`。
 运行：
 
 ```bash
-./mvnw test     # 88 tests
+./mvnw test     # 131 tests
 ```
 
 ---
@@ -673,12 +691,17 @@ Tomcat 停止接收新请求并等待进行中的请求；线程池 `waitForTask
 被拒地址不会进入连接循环。因为连接使用的是已校验的同一个 `InetAddress`，没有二次解析，
 所以不存在“校验时公网、连接时内网”的窗口。默认 `OFF`，生产开启 `DENY` 或 `ALLOW`。
 
+**Q18：IPv6 字面量怎么校验，为什么不会触发 DNS？**
+`Ipv6Literal` 是纯字符串解析器：处理 `::` 压缩、内嵌 IPv4、zone id，按组数判断合法性；
+不调用 `InetAddress.getByName`，所以非法输入不会变成一次 DNS 查询。方括号在
+`ProbeRequestNormalizer` 里去掉，探测阶段只处理裸字面量。
+
 ---
 
 ## 15. 已知限制
 
 1. 任务与限流状态都在单进程内存中，重启丢失、无法多实例共享。
-2. IPv6 字面量未通过入参校验；通过域名解析出的 AAAA 地址可以正常探测。
+2. IPv6 zone id（`fe80::1%eth0`）的可达性取决于本机接口与路由，语法校验不代表链路可用。
 3. DNS 原生解析不可中断，极端情况下会占用 `dnsExecutor` 线程直到系统调用返回。
 4. 无认证；目标策略默认 `OFF`（保留本地验证），生产应开启 `DENY`/`ALLOW` 并在网关叠加认证。
 5. `/actuator` 未鉴权，生产应限制访问来源。

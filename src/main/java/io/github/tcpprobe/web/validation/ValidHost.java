@@ -15,7 +15,7 @@ import java.lang.annotation.Target;
 @Retention(RetentionPolicy.RUNTIME)
 public @interface ValidHost {
 
-    String message() default "must be a valid hostname or IPv4 address";
+    String message() default "must be a valid hostname or IP address";
 
     Class<?>[] groups() default {};
 

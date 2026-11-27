@@ -11,7 +11,7 @@
 - 批量探测：一次最多 200 个目标（可配置），结果顺序与输入一致
 - 限流：自研令牌桶，按 `X-API-Key` 或客户端 IP 限流，超限返回 `429 + Retry-After`
 - 可观测：结构化日志 + traceId、Micrometer 指标、Prometheus 端点、健康检查
-- 工程化：Maven Wrapper、Docker 多阶段构建、Docker Compose、Makefile、CI、88 个自动化测试
+- 工程化：Maven Wrapper、Docker 多阶段构建、Docker Compose、Makefile、CI、131 个自动化测试
 
 详细设计、取舍与常见问题见 **[docs/DESIGN.md](docs/DESIGN.md)**；
 后续迭代的增强设计（任务取消已实现；请求合并、目标策略待实现）见
@@ -96,7 +96,7 @@ Base URL：`http://localhost:8080`
 
 | 字段 | 必填 | 说明 |
 | --- | --- | --- |
-| `targets[].host` | 是 | 主机名（RFC 1123）或 IPv4 字面量，长度 ≤ 253 |
+| `targets[].host` | 是 | 主机名（RFC 1123）或 IPv4/IPv6 字面量；IPv6 可写裸形式或 `[..]`，支持 `%zone` |
 | `targets[].port` | 是 | `1 - 65535` |
 | `timeoutMs` | 否 | 单个目标的**总预算**（DNS + 连接），`100 - 10000`，默认 `2000` |
 
@@ -368,13 +368,15 @@ tcp-probe-service/
 ./mvnw test
 ```
 
-当前共 **88** 个测试，全部通过：
+当前共 **131** 个测试，全部通过：
 
 | 测试类 | 数量 | 覆盖内容 |
 | --- | --- | --- |
-| `HostValidatorTest` | 30 | 主机名/IPv4/纯数字点分/边界与非法字符 |
+| `HostValidatorTest` | 43 | 主机名/IPv4/IPv6/方括号/zone id/边界与非法字符 |
+| `Ipv6LiteralTest` | 27 | 压缩形式、内嵌 IPv4、zone id、组数与非法字符 |
+| `ProbeRequestNormalizerTest` | 2 | IPv6 方括号归一化、timeout 解析 |
 | `TokenBucketTest` | 5 | 令牌消耗、补充、容量上限、Retry-After（注入时钟，无 sleep） |
-| `SocketTcpProberTest` | 6 | 成功/拒绝/DNS 失败、策略拦截、多地址过滤、指标计数 |
+| `SocketTcpProberTest` | 7 | 成功/拒绝/DNS 失败、策略拦截、多地址过滤、IPv6 回环、指标 |
 | `CidrTest` | 6 | IPv4/IPv6 CIDR、前缀边界、host bits 掩码、mapped IPv6 |
 | `TargetPolicyTest` | 5 | OFF/DENY/ALLOW、混合地址过滤、非法 CIDR |
 | `ProbeBatchRunnerTest` | 6 | 顺序、并行度、进度回调、deadline 截断、饱和 503、协作式取消 |
@@ -394,7 +396,8 @@ tcp-probe-service/
 ## 已知限制与后续演进
 
 - **单实例内存存储**：任务随进程重启丢失，限流按单实例计数。多实例部署需替换为 Redis。
-- **IPv6 字面量**：校验层只接受 hostname / IPv4；hostname 若解析出 AAAA 记录，探测层可正常连接 IPv6。
+- **IPv6 zone id**：支持 `fe80::1%eth0` 这类字面量，但实际可达性取决于本机接口与路由；
+  语法校验通过不代表链路可用。
 - **DNS 解析线程不可中断**：`cancel(true)` 后原生 resolver 仍可能占住线程；线程池固定 16 且队列有界，
   影响可控，文档已标注。
 - **取消是协作式的**：`DELETE` 后任务会在 ~100ms 内进入 `CANCELLED`，但已经阻塞在 `Socket.connect`

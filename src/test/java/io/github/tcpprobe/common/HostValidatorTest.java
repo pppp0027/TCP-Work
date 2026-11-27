@@ -18,7 +18,13 @@ class HostValidatorTest {
             "xn--fsq.com",
             "127.0.0.1",
             "0.0.0.0",
-            "255.255.255.255"
+            "255.255.255.255",
+            "::1",
+            "[::1]",
+            "2001:db8::1",
+            "fe80::1%eth0",
+            "[fe80::1%eth0]",
+            "::ffff:192.0.2.1"
     })
     void acceptsValidHosts(String host) {
         assertThat(HostValidator.isValid(host)).as(host).isTrue();
@@ -41,8 +47,14 @@ class HostValidatorTest {
             "1.2.3.4.5",
             "999.999.999",
             "12345",
-            "::1",
-            "[::1]",
+            ":::",
+            "1::2::3",
+            "2001:db8::g",
+            "1:2:3:4:5:6:7:8:9",
+            "[example.com]",
+            "[::1",
+            "::1]",
+            "::1%",
             "host:80"
     })
     void rejectsInvalidHosts(String host) {
@@ -63,5 +75,13 @@ class HostValidatorTest {
     void rejectsOverlongHost() {
         String host = ("a".repeat(63) + ".").repeat(4) + "com";
         assertThat(HostValidator.isValid(host)).isFalse();
+    }
+
+    @Test
+    void stripsBracketsOnlyForBracketedValues() {
+        assertThat(HostValidator.stripBrackets("[::1]")).isEqualTo("::1");
+        assertThat(HostValidator.stripBrackets("::1")).isEqualTo("::1");
+        assertThat(HostValidator.stripBrackets("[fe80::1%eth0]")).isEqualTo("fe80::1%eth0");
+        assertThat(HostValidator.stripBrackets("[]")).isEqualTo("[]");
     }
 }

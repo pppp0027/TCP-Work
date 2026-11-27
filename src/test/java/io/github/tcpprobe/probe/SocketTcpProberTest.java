@@ -149,6 +149,19 @@ class SocketTcpProberTest {
         }
     }
 
+    @Test
+    void probesIpv6Loopback() throws IOException {
+        InetAddress loopback = InetAddress.getByName("::1");
+        try (ServerSocket server = new ServerSocket(0, 50, loopback)) {
+            ProbeResult result = prober.probe(
+                    new ProbeTarget("::1", server.getLocalPort()), ProbeOptions.of(2000, 1000));
+
+            assertThat(result.status()).isEqualTo(ProbeStatus.SUCCESS);
+            assertThat(result.reachable()).isTrue();
+            assertThat(result.ip()).contains(":");
+        }
+    }
+
     private SocketTcpProber proberWithResolvedAddresses(TargetPolicy policy, InetAddress... addresses)
             throws Exception {
         ExecutorService dns = mock(ExecutorService.class);

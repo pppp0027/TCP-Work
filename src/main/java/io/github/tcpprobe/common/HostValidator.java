@@ -1,11 +1,11 @@
 package io.github.tcpprobe.common;
 
 /**
- * Syntactic validation for probe targets.
+ * Syntactic validation for probe targets: RFC 1123 hostnames, IPv4 literals and
+ * IPv6 literals (optionally bracketed, optionally with a zone id).
  *
- * <p>Only hostnames (RFC 1123) and IPv4 literals are accepted. Validation never
- * performs a DNS lookup. IPv6 literals and bracketed forms are rejected by the
- * API layer; hostnames that resolve to AAAA records are still probed normally.
+ * <p>Validation never performs a DNS lookup; IPv6 syntax is checked by
+ * {@link Ipv6Literal}. Brackets are stripped later by the request normalizer.
  */
 public final class HostValidator {
 
@@ -21,22 +21,34 @@ public final class HostValidator {
         if (host == null || host.isEmpty() || !host.equals(host.trim())) {
             return false;
         }
-        if (host.startsWith("[") || host.endsWith("]")) {
-            return false;
+        String value = host;
+        if (value.startsWith("[") || value.endsWith("]")) {
+            if (!(value.startsWith("[") && value.endsWith("]"))) {
+                return false;
+            }
+            String inner = value.substring(1, value.length() - 1);
+            // Brackets are only meaningful for IPv6 literals, not for hostnames.
+            if (inner.indexOf(':') < 0) {
+                return false;
+            }
+            value = inner;
         }
-        if (host.matches(IPV4_PATTERN)) {
-            return isValidIpv4(host);
+        if (value.matches(IPV4_PATTERN)) {
+            return isValidIpv4(value);
         }
         // A digits-and-dots string that is not a valid IPv4 literal is almost certainly a
         // mistyped address (1.2.3, 999.999.999, 1.2.3.4.5); do not fall back to hostname.
-        if (host.matches("[0-9.]+")) {
+        if (value.matches("[0-9.]+")) {
             return false;
         }
-        String value = host.endsWith(".") ? host.substring(0, host.length() - 1) : host;
-        if (value.isEmpty() || value.length() > MAX_HOST_LENGTH) {
+        if (value.indexOf(':') >= 0) {
+            return Ipv6Literal.isValid(value);
+        }
+        String hostname = value.endsWith(".") ? value.substring(0, value.length() - 1) : value;
+        if (hostname.isEmpty() || hostname.length() > MAX_HOST_LENGTH) {
             return false;
         }
-        for (String label : value.split("\\.", -1)) {
+        for (String label : hostname.split("\\.", -1)) {
             if (!label.matches(LABEL_PATTERN) || label.length() > MAX_LABEL_LENGTH) {
                 return false;
             }
@@ -44,7 +56,15 @@ public final class HostValidator {
         return true;
     }
 
-    private static boolean isValidIpv4(String value) {
+    /** Removes IPv6 brackets; the caller is expected to have validated the host already. */
+    public static String stripBrackets(String host) {
+        if (host != null && host.length() > 2 && host.startsWith("[") && host.endsWith("]")) {
+            return host.substring(1, host.length() - 1);
+        }
+        return host;
+    }
+
+    static boolean isValidIpv4(String value) {
         String[] parts = value.split("\\.");
         for (String part : parts) {
             try {

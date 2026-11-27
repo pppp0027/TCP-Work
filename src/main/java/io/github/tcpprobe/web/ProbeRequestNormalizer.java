@@ -2,6 +2,7 @@ package io.github.tcpprobe.web;
 
 import io.github.tcpprobe.common.BusinessException;
 import io.github.tcpprobe.common.ErrorCode;
+import io.github.tcpprobe.common.HostValidator;
 import io.github.tcpprobe.config.ProbeProperties;
 import io.github.tcpprobe.probe.ProbeTarget;
 import io.github.tcpprobe.web.dto.ProbeRequest;
@@ -34,7 +35,7 @@ public class ProbeRequestNormalizer {
                     "timeoutMs exceeds configured maximum of " + properties.maxTimeoutMs());
         }
         List<ProbeTarget> targets = request.targets().stream()
-                .map(dto -> new ProbeTarget(dto.host(), dto.port()))
+                .map(dto -> new ProbeTarget(HostValidator.stripBrackets(dto.host()), dto.port()))
                 .toList();
         return new Normalized(targets, timeoutMs);
     }

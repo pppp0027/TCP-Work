@@ -24,6 +24,7 @@
   HTTP 4xx/5xx 只表示请求/服务本身出了问题。
 - 探测地址必须经过 `TargetPolicy`；默认 `OFF`，生产开启 `DENY`/`ALLOW`；
   禁止绕过策略直接 `connect`。
+- IPv6 字面量校验必须纯字符串解析（`Ipv6Literal`），**禁止在校验阶段触发 DNS**。
 - 所有阻塞调用必须有：**超时、并发上限、队列上限、饱和行为**，缺一不可。
 - 禁止提交 `target/`、IDE 配置、密钥、Token、个人环境路径。
 
@@ -89,6 +90,7 @@ ratelimit ──▶ common/config
 - `ProbeStatus` 是公开契约：新增状态必须同步 README 表格与指标标签。
   `BLOCKED` 表示目标策略拦截、未发送任何报文。
 - 时间戳统一 ISO-8601 UTC；耗时单位毫秒，保留两位小数。
+- 请求中的 `host` 支持 hostname、IPv4、IPv6 字面量；IPv6 方括号在归一化阶段去掉。
 - 破坏性 API 变更必须同时更新 README 与 `docs/DESIGN.md`。
 
 ## 7. 配置约定
@@ -123,7 +125,7 @@ ratelimit ──▶ common/config
 ## 10. 常用命令
 
 ```bash
-./mvnw test                  # 运行全部测试（当前 88 个）
+./mvnw test                  # 运行全部测试（当前 131 个）
 ./mvnw spring-boot:run       # 本地启动 :8080
 ./scripts/smoke-test.sh      # 端到端验证（服务需已启动）
 docker compose up --build -d # 容器方式启动
@@ -149,5 +151,6 @@ docker compose down
   分片、`task_*` 指标、端到端测试）。测试 61 → 74。
 - ✅ **P1-C（已完成）**：目标安全策略（`TargetPolicy`、CIDR、DNS 解析后过滤、`BLOCKED`）。
   测试 74 → 88。
-- **P1**：OpenAPI/Swagger；IPv6 字面量；请求合并（single-flight）。
+- ✅ **P1-D（已完成）**：IPv6 字面量（裸/方括号/zone id，纯字符串解析）。测试 88 → 131。
+- **P1**：OpenAPI/Swagger；请求合并（single-flight）。
 - **P2**：API Key 鉴权；SQLite/Redis 持久化；分布式限流与任务队列；ICMP/HTTP 探测器。

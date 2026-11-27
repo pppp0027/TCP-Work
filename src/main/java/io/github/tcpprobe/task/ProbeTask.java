@@ -1,9 +1,9 @@
 package io.github.tcpprobe.task;
 
-import io.github.tcpprobe.common.CancellationToken;
-import io.github.tcpprobe.probe.ProbeResult;
-import io.github.tcpprobe.probe.ProbeStatus;
-import io.github.tcpprobe.probe.ProbeTarget;
+import io.github.tcpprobe.common.concurrent.CancellationToken;
+import io.github.tcpprobe.probe.model.ProbeResult;
+import io.github.tcpprobe.probe.model.ProbeStatus;
+import io.github.tcpprobe.probe.model.ProbeTarget;
 
 import java.time.Instant;
 import java.util.List;

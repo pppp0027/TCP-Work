@@ -1,7 +1,7 @@
 package io.github.tcpprobe.web;
 
-import io.github.tcpprobe.common.ErrorCode;
-import io.github.tcpprobe.probe.ProbeStatus;
+import io.github.tcpprobe.common.error.ErrorCode;
+import io.github.tcpprobe.probe.model.ProbeStatus;
 import io.github.tcpprobe.task.TaskStatus;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;

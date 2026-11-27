@@ -31,18 +31,22 @@
 ## 3. 分层与依赖方向
 
 ```text
-web ──────▶ probe ──────▶ common/config
- │            ▲
- └────▶ task ──┘
-ratelimit ──▶ common/config
+web ──▶ probe / task / ratelimit
+task ──▶ probe
+task.store ──▶ task          # 接口在 task，实现依赖倒置
+probe / task / ratelimit ──▶ common / config
+common / config ──▶ 无功能依赖
 ```
 
-- `web`：路由、DTO、Bean Validation、HTTP 状态映射；**不写探测逻辑**。
-- `probe`：探测引擎 + 批次编排；**不感知 HTTP**。
-- `task`：任务生命周期与存储；通过 `TaskStore` 接口隔离实现。
-- `ratelimit`：令牌桶与拦截器；不放业务逻辑。
-- 扩展点优先走接口：`TcpProber`（探测类型）、`TaskStore`（存储实现），
-  不要在 Controller 里堆 if/else。
+- `web`：controller / dto / error / filter / validation + 请求归一化；**不写探测逻辑**。
+- `probe`：`model`（纯数据）、`engine`（TcpProber 及实现）、`policy`（CIDR/目标策略）、
+  `metrics`，以及应用服务 `ProbeBatchRunner`；**不感知 HTTP**。
+- `task`：任务生命周期 + `TaskStore` 接口；`store` 子包放内存实现（接口在领域包）。
+- `ratelimit`：令牌桶、注册表、拦截器；不放业务逻辑。
+- `config`：只做线程池、Clock、配置属性装配；不承载业务。
+- `common`：只放共享错误（`common/error`）与并发原语（`common/concurrent`）。
+- 扩展点优先走接口：`TcpProber`（`probe/engine`）、`TaskStore`（`task`），
+  不要在 Controller 里堆 if/else；禁止新增反向依赖。
 
 ## 4. 编码约定
 

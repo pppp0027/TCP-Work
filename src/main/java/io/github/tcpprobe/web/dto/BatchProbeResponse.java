@@ -1,7 +1,7 @@
 package io.github.tcpprobe.web.dto;
 
-import io.github.tcpprobe.probe.ProbeResult;
-import io.github.tcpprobe.probe.ProbeStatus;
+import io.github.tcpprobe.probe.model.ProbeResult;
+import io.github.tcpprobe.probe.model.ProbeStatus;
 
 import java.util.List;
 

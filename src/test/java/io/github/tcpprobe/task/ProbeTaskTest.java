@@ -1,8 +1,8 @@
 package io.github.tcpprobe.task;
 
-import io.github.tcpprobe.probe.ProbeResult;
-import io.github.tcpprobe.probe.ProbeStatus;
-import io.github.tcpprobe.probe.ProbeTarget;
+import io.github.tcpprobe.probe.model.ProbeResult;
+import io.github.tcpprobe.probe.model.ProbeStatus;
+import io.github.tcpprobe.probe.model.ProbeTarget;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;

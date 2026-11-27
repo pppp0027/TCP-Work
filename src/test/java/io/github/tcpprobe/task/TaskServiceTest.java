@@ -1,11 +1,12 @@
 package io.github.tcpprobe.task;
 
-import io.github.tcpprobe.common.BusinessException;
-import io.github.tcpprobe.common.ErrorCode;
+import io.github.tcpprobe.common.error.BusinessException;
+import io.github.tcpprobe.common.error.ErrorCode;
 import io.github.tcpprobe.config.TaskProperties;
 import io.github.tcpprobe.probe.ProbeBatchRunner;
-import io.github.tcpprobe.probe.ProbeResult;
-import io.github.tcpprobe.probe.ProbeTarget;
+import io.github.tcpprobe.probe.model.ProbeResult;
+import io.github.tcpprobe.probe.model.ProbeTarget;
+import io.github.tcpprobe.task.store.InMemoryTaskStore;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.task.TaskRejectedException;

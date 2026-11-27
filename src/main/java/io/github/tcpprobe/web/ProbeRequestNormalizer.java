@@ -1,10 +1,10 @@
 package io.github.tcpprobe.web;
 
-import io.github.tcpprobe.common.BusinessException;
-import io.github.tcpprobe.common.ErrorCode;
-import io.github.tcpprobe.common.HostValidator;
+import io.github.tcpprobe.common.error.BusinessException;
+import io.github.tcpprobe.common.error.ErrorCode;
+import io.github.tcpprobe.web.validation.HostValidator;
 import io.github.tcpprobe.config.ProbeProperties;
-import io.github.tcpprobe.probe.ProbeTarget;
+import io.github.tcpprobe.probe.model.ProbeTarget;
 import io.github.tcpprobe.web.dto.ProbeRequest;
 import org.springframework.stereotype.Component;
 

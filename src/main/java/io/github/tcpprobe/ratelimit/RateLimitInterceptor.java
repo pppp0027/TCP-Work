@@ -1,6 +1,6 @@
 package io.github.tcpprobe.ratelimit;
 
-import io.github.tcpprobe.common.RateLimitedException;
+import io.github.tcpprobe.common.error.RateLimitedException;
 import io.github.tcpprobe.config.RateLimitProperties;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;

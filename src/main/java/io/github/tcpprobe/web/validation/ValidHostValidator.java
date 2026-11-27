@@ -1,6 +1,5 @@
 package io.github.tcpprobe.web.validation;
 
-import io.github.tcpprobe.common.HostValidator;
 import jakarta.validation.ConstraintValidator;
 import jakarta.validation.ConstraintValidatorContext;
 

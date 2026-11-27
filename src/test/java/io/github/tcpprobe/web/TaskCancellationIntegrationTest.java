@@ -1,8 +1,8 @@
 package io.github.tcpprobe.web;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import io.github.tcpprobe.probe.ProbeResult;
-import io.github.tcpprobe.probe.TcpProber;
+import io.github.tcpprobe.probe.model.ProbeResult;
+import io.github.tcpprobe.probe.engine.TcpProber;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;

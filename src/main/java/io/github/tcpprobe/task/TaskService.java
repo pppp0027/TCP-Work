@@ -1,10 +1,10 @@
 package io.github.tcpprobe.task;
 
-import io.github.tcpprobe.common.BusinessException;
-import io.github.tcpprobe.common.ErrorCode;
+import io.github.tcpprobe.common.error.BusinessException;
+import io.github.tcpprobe.common.error.ErrorCode;
 import io.github.tcpprobe.probe.ProbeBatchRunner;
-import io.github.tcpprobe.probe.ProbeResult;
-import io.github.tcpprobe.probe.ProbeTarget;
+import io.github.tcpprobe.probe.model.ProbeResult;
+import io.github.tcpprobe.probe.model.ProbeTarget;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;

@@ -1,0 +1,70 @@
+spring:
+  application:
+    name: tcp-probe-service
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+  jackson:
+    default-property-inclusion: non_null
+    serialization:
+      write-dates-as-timestamps: false
+
+server:
+  port: ${SERVER_PORT:8080}
+  shutdown: graceful
+  error:
+    include-message: never
+    include-stacktrace: never
+
+# Probe engine limits. Every value can be overridden with the documented
+# environment variable, e.g. PROBE_MAX_BATCH_SIZE=50.
+probe:
+  default-timeout-ms: ${PROBE_DEFAULT_TIMEOUT_MS:2000}
+  max-timeout-ms: ${PROBE_MAX_TIMEOUT_MS:10000}
+  dns-timeout-ms: ${PROBE_DNS_TIMEOUT_MS:2000}
+  max-batch-size: ${PROBE_MAX_BATCH_SIZE:200}
+  batch-parallelism: ${PROBE_BATCH_PARALLELISM:16}
+  global-max-concurrency: ${PROBE_GLOBAL_MAX_CONCURRENCY:128}
+  queue-capacity: ${PROBE_QUEUE_CAPACITY:1000}
+  batch-deadline-ms: ${PROBE_BATCH_DEADLINE_MS:30000}
+
+# Async task store and worker pool.
+task:
+  ttl: ${TASK_TTL:PT15M}
+  max-tasks: ${TASK_MAX_TASKS:10000}
+  worker-threads: ${TASK_WORKER_THREADS:4}
+  queue-capacity: ${TASK_QUEUE_CAPACITY:200}
+
+# Token bucket rate limit, keyed by X-API-Key or client IP.
+ratelimit:
+  enabled: ${RATELIMIT_ENABLED:true}
+  capacity: ${RATELIMIT_CAPACITY:20}
+  refill-tokens: ${RATELIMIT_REFILL_TOKENS:10}
+  refill-period: ${RATELIMIT_REFILL_PERIOD:PT1S}
+  max-keys: ${RATELIMIT_MAX_KEYS:10000}
+  trust-forwarded-for: ${RATELIMIT_TRUST_FORWARDED_FOR:false}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+  info:
+    env:
+      enabled: true
+
+info:
+  app:
+    name: ${spring.application.name}
+    description: TCP connectivity probe service
+
+logging:
+  level:
+    root: INFO
+    io.github.tcpprobe: INFO
+  pattern:
+    console: "%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX} %-5level [%thread] [%X{traceId:-}] %logger{36} - %msg%n"

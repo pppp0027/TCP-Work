@@ -1,0 +1,21 @@
+services:
+  tcp-probe-service:
+    build: .
+    image: tcp-probe-service:local
+    container_name: tcp-probe-service
+    ports:
+      - "8080:8080"
+    environment:
+      PROBE_MAX_BATCH_SIZE: "200"
+      PROBE_GLOBAL_MAX_CONCURRENCY: "128"
+      TASK_TTL: "PT15M"
+      RATELIMIT_CAPACITY: "20"
+      RATELIMIT_REFILL_TOKENS: "10"
+      RATELIMIT_REFILL_PERIOD: "PT1S"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped

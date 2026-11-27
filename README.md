@@ -11,7 +11,8 @@
 - 可观测：结构化日志 + traceId、Micrometer 指标、Prometheus 端点、健康检查
 - 工程化：Maven Wrapper、Docker 多阶段构建、Docker Compose、Makefile、CI、49 个自动化测试
 
-详细设计、取舍与常见问题见 **[docs/DESIGN.md](docs/DESIGN.md)**。
+详细设计、取舍与常见问题见 **[docs/DESIGN.md](docs/DESIGN.md)**；
+后续迭代的增强设计（任务取消、请求合并、目标策略）见 **[docs/ENHANCEMENT-DESIGN.md](docs/ENHANCEMENT-DESIGN.md)**。
 
 ---
 

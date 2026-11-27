@@ -3,7 +3,8 @@
 > 面向后续开发者与 AI 助手的项目级约定。改代码前先读本文件；如果确实需要突破某条约束，
 > 先修改本文件并写明理由，再改代码。
 >
-> 项目背景、API、完整设计见 `README.md` 与 `docs/DESIGN.md`。
+> 项目背景、API、完整设计见 `README.md` 与 `docs/DESIGN.md`；
+> 后续增强的详细设计见 `docs/ENHANCEMENT-DESIGN.md`。
 
 ## 1. 项目定位与优先级
 

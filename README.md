@@ -11,7 +11,8 @@
 - 批量探测：一次最多 200 个目标（可配置），结果顺序与输入一致
 - 限流：自研令牌桶，按 `X-API-Key` 或客户端 IP 限流，超限返回 `429 + Retry-After`
 - 可观测：结构化日志 + traceId、Micrometer 指标、Prometheus 端点、健康检查
-- 工程化：Maven Wrapper、Docker 多阶段构建、Docker Compose、Makefile、CI、131 个自动化测试
+- API 契约：手写 OpenAPI 3，运行时 `/openapi.yaml`；契约漂移测试防止文档与接口脱节
+- 工程化：Maven Wrapper、Docker 多阶段构建、Docker Compose、Makefile、CI、134 个自动化测试
 
 详细设计、取舍与常见问题见 **[docs/DESIGN.md](docs/DESIGN.md)**；
 后续迭代的增强设计（任务取消已实现；请求合并、目标策略待实现）见
@@ -69,6 +70,9 @@ java -jar target/tcp-probe-service.jar
 Base URL：`http://localhost:8080`
 
 > 当前版本不内置身份认证。`X-API-Key` 仅作为限流维度的键；生产环境应在网关层做鉴权。
+>
+> 机器可读契约见 [`/openapi.yaml`](http://localhost:8080/openapi.yaml)（源文件
+> `src/main/resources/static/openapi.yaml`）。
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
@@ -350,6 +354,9 @@ tcp-probe-service/
 │   ├── task/            # 异步任务、TTL 存储、任务服务
 │   ├── ratelimit/       # 令牌桶、桶注册表、MVC 拦截器
 │   └── web/             # Controller、DTO、全局异常处理、请求归一化
+├── src/main/resources/
+│   ├── application.yml
+│   └── static/openapi.yaml  # OpenAPI 3 契约（运行时 /openapi.yaml）
 ├── src/test/java/       # 单元测试 + 端到端集成测试
 ├── docs/DESIGN.md       # 详细设计、决策记录、设计问答
 ├── CLAUDE.md            # 后续开发的工程约束（分层/并发/测试/文档）
@@ -368,7 +375,7 @@ tcp-probe-service/
 ./mvnw test
 ```
 
-当前共 **131** 个测试，全部通过：
+当前共 **134** 个测试，全部通过：
 
 | 测试类 | 数量 | 覆盖内容 |
 | --- | --- | --- |
@@ -387,6 +394,7 @@ tcp-probe-service/
 | `RateLimitIntegrationTest` | 2 | 429、`Retry-After`、API Key 分桶隔离、限流不影响 `/healthz` |
 | `TaskCancellationIntegrationTest` | 1 | 慢探测下 `DELETE` → `202` → 轮询到 `CANCELLED` + `ABORTED` |
 | `TargetPolicyIntegrationTest` | 1 | `DENY` 配置下回环目标返回 `BLOCKED` |
+| `OpenApiContractTest` | 3 | 每个 `/api` 映射都有文档、枚举/错误码一致、`/openapi.yaml` 可访问 |
 
 测试不依赖外网：连接类用例使用本地 `ServerSocket`，DNS 用例 mock 解析器
 （本机 WSL 的 DNS 会把 `.invalid` 通配解析，真实 DNS 失败无法稳定复现）。

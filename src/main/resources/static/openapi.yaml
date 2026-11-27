@@ -1,0 +1,463 @@
+openapi: 3.0.3
+
+info:
+  title: TCP Probe Service API
+  description: |
+    TCP connectivity probing over HTTP. Probes use a raw TCP handshake implemented
+    with the JDK socket API; no third-party probe component is involved.
+
+    Successful responses return the resource directly. Failures use RFC 9457
+    `application/problem+json` with a stable `code`, a `traceId`, and the request path.
+
+    `X-API-Key` is optional and only used as a rate-limit bucket key. It is not
+    authentication in this version.
+  version: 1.0.0
+
+servers:
+  - url: http://localhost:8080
+
+tags:
+  - name: probes
+    description: Synchronous probing
+  - name: tasks
+    description: Asynchronous probing and cancellation
+  - name: system
+    description: Service metadata
+
+paths:
+  /api/v1/probes:
+    post:
+      tags: [probes]
+      summary: Run a synchronous probe batch
+      operationId: probeSync
+      parameters:
+        - $ref: '#/components/parameters/ApiKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProbeRequest'
+      responses:
+        '200':
+          description: The batch finished. Individual probes may still have failed.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchProbeResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/CapacityExceeded'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/tasks:
+    post:
+      tags: [tasks]
+      summary: Submit an asynchronous probe batch
+      operationId: submitTask
+      parameters:
+        - $ref: '#/components/parameters/ApiKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProbeRequest'
+      responses:
+        '202':
+          description: Task accepted. Poll the Location URL until a terminal status.
+          headers:
+            Location:
+              description: Relative URL of the task resource.
+              schema:
+                type: string
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskView'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/CapacityExceeded'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/tasks/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Task id returned by `POST /api/v1/tasks`.
+        schema:
+          type: string
+          format: uuid
+      - $ref: '#/components/parameters/ApiKey'
+
+    get:
+      tags: [tasks]
+      summary: Get task status, progress, and results
+      operationId: getTask
+      responses:
+        '200':
+          description: Current task snapshot.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskView'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+    delete:
+      tags: [tasks]
+      summary: Cancel a task
+      description: |
+        PENDING tasks are cancelled immediately and return 200. RUNNING tasks return
+        202 and finish as CANCELLED after the worker observes the cancellation token.
+        Terminal tasks are returned unchanged (200, idempotent).
+
+        Cancellation is cooperative: an in-flight blocking socket keeps running until
+        its own connect timeout. Completed probes keep their real result; unfinished
+        ones are reported as ABORTED.
+      operationId: cancelTask
+      responses:
+        '200':
+          description: Task was already terminal, or a PENDING task was cancelled immediately.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskView'
+        '202':
+          description: Cancellation accepted. Poll the task until it reaches CANCELLED.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskView'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /api/v1/version:
+    get:
+      tags: [system]
+      summary: Build and runtime version information
+      operationId: getVersion
+      parameters:
+        - $ref: '#/components/parameters/ApiKey'
+      responses:
+        '200':
+          description: Version information.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VersionInfo'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+components:
+  parameters:
+    ApiKey:
+      name: X-API-Key
+      in: header
+      required: false
+      description: Optional rate-limit bucket key. Not authentication in this version.
+      schema:
+        type: string
+        maxLength: 128
+
+  headers:
+    RequestId:
+      description: Request correlation id; also written to the logging MDC.
+      schema:
+        type: string
+    RateLimitLimit:
+      description: Token bucket capacity.
+      schema:
+        type: integer
+    RateLimitRemaining:
+      description: Tokens remaining after this request.
+      schema:
+        type: integer
+
+  responses:
+    BadRequest:
+      description: Invalid request, validation failure, or malformed JSON.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    NotFound:
+      description: Task not found or expired.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    RateLimited:
+      description: Rate limit exceeded.
+      headers:
+        Retry-After:
+          description: Seconds until at least one token is available.
+          schema:
+            type: integer
+            minimum: 1
+        X-RateLimit-Limit:
+          $ref: '#/components/headers/RateLimitLimit'
+        X-RateLimit-Remaining:
+          $ref: '#/components/headers/RateLimitRemaining'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    CapacityExceeded:
+      description: Probe executor or task queue is saturated; retry later.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    InternalError:
+      description: Unexpected server error.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+
+  schemas:
+    Target:
+      type: object
+      required: [host, port]
+      properties:
+        host:
+          type: string
+          description: |
+            RFC 1123 hostname, IPv4 literal, or IPv6 literal. IPv6 may be bare or
+            bracketed and may include a zone id such as `fe80::1%eth0`.
+          example: example.com
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+
+    ProbeRequest:
+      type: object
+      required: [targets]
+      properties:
+        targets:
+          type: array
+          minItems: 1
+          maxItems: 500
+          description: Effective maximum is `probe.max-batch-size` (default 200).
+          items:
+            $ref: '#/components/schemas/Target'
+        timeoutMs:
+          type: integer
+          nullable: true
+          minimum: 100
+          maximum: 60000
+          description: |
+            Per-target total budget covering DNS resolution and every connect attempt.
+            The effective maximum is `probe.max-timeout-ms` (default 10000).
+          example: 2000
+
+    ProbeStatus:
+      type: string
+      description: |
+        SUCCESS means the TCP handshake completed. BLOCKED means the target policy
+        rejected every resolved address and no packet was sent. ABORTED means a batch
+        deadline, cancellation, or interrupt stopped the probe before a conclusion.
+      enum:
+        - SUCCESS
+        - TIMEOUT
+        - REFUSED
+        - UNREACHABLE
+        - RESET
+        - DNS_FAILURE
+        - DNS_TIMEOUT
+        - IO_ERROR
+        - BLOCKED
+        - ABORTED
+
+    ProbeResult:
+      type: object
+      required: [host, port, status, reachable, dnsMs, connectMs, totalMs]
+      properties:
+        host:
+          type: string
+        port:
+          type: integer
+        status:
+          $ref: '#/components/schemas/ProbeStatus'
+        reachable:
+          type: boolean
+        ip:
+          type: string
+          nullable: true
+          description: The resolved address used for the last attempt.
+        dnsMs:
+          type: number
+          format: double
+        connectMs:
+          type: number
+          format: double
+        totalMs:
+          type: number
+          format: double
+        message:
+          type: string
+          nullable: true
+
+    BatchProbeResponse:
+      type: object
+      required: [total, success, failed, aborted, elapsedMs, results]
+      properties:
+        total:
+          type: integer
+        success:
+          type: integer
+        failed:
+          type: integer
+        aborted:
+          type: integer
+        elapsedMs:
+          type: integer
+          format: int64
+        results:
+          type: array
+          description: Same order as the request targets.
+          items:
+            $ref: '#/components/schemas/ProbeResult'
+
+    TaskStatus:
+      type: string
+      enum:
+        - PENDING
+        - RUNNING
+        - COMPLETED
+        - PARTIAL
+        - FAILED
+        - CANCELLED
+
+    TaskView:
+      type: object
+      required:
+        - taskId
+        - status
+        - cancelRequested
+        - total
+        - completed
+        - timeoutMs
+        - createdAt
+        - results
+        - pollUrl
+      properties:
+        taskId:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/TaskStatus'
+        cancelRequested:
+          type: boolean
+        total:
+          type: integer
+        completed:
+          type: integer
+        timeoutMs:
+          type: integer
+        createdAt:
+          type: string
+          format: date-time
+        startedAt:
+          type: string
+          format: date-time
+          nullable: true
+        finishedAt:
+          type: string
+          format: date-time
+          nullable: true
+        error:
+          type: string
+          nullable: true
+        results:
+          type: array
+          description: Empty while the task is PENDING or RUNNING; ABORTED entries mean the batch was cut short.
+          items:
+            $ref: '#/components/schemas/ProbeResult'
+        pollUrl:
+          type: string
+
+    ProblemDetail:
+      type: object
+      required: [type, title, status, detail, instance, code, traceId, path, timestamp]
+      properties:
+        type:
+          type: string
+          example: about:blank
+        title:
+          type: string
+          example: RATE_LIMITED
+        status:
+          type: integer
+        detail:
+          type: string
+        instance:
+          type: string
+        code:
+          type: string
+          enum:
+            - INVALID_ARGUMENT
+            - TASK_NOT_FOUND
+            - RATE_LIMITED
+            - CAPACITY_EXCEEDED
+            - INTERNAL_ERROR
+        traceId:
+          type: string
+        path:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+        retryAfterSeconds:
+          type: integer
+          nullable: true
+        errors:
+          type: object
+          additionalProperties:
+            type: string
+
+    VersionInfo:
+      type: object
+      properties:
+        version:
+          type: string
+        artifact:
+          type: string
+        buildTime:
+          type: string
+          format: date-time
+        javaVersion:
+          type: string

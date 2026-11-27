@@ -413,6 +413,21 @@ stateDiagram-v2
 `CANCELLED`（优先于 `PARTIAL`）。不主动关闭正在连接的 socket：`CompletableFuture`
 不暴露底层资源，且后续若启用请求合并，强杀会波及其他等待同一探测结果的请求。
 
+### 7.6 OpenAPI 契约
+
+手写 `src/main/resources/static/openapi.yaml`，Spring Boot 自动暴露为 `/openapi.yaml`；
+不引入 springdoc，避免新增运行时依赖。
+
+`OpenApiContractTest` 用 `RequestMappingHandlerMapping` 收集所有 `/api/**` 的
+`path + method`，与契约做双向比对：
+
+- 新增 Controller 映射但没写文档 → 测试失败；
+- 契约里残留已删除的路径 → 测试失败；
+- `ProbeStatus`、`TaskStatus`、`ErrorCode` 的每个枚举值必须出现在契约中；
+- 校验 `/openapi.yaml` 可由静态资源端点访问。
+
+它不替代完整的 OpenAPI Schema 校验（不引入额外校验器），但足以防止最常见的“接口改了文档没改”。
+
 ---
 
 ## 8. 限流设计
@@ -541,6 +556,7 @@ Actuator 暴露 `health,info,metrics,prometheus`。
 | 端到端 | `RateLimitIntegrationTest` | 低容量配置下验证 429、`Retry-After`、API Key 分桶隔离、健康端点不受影响 |
 | 端到端 | `TaskCancellationIntegrationTest` | 慢探测下 `DELETE` → `202` → 轮询到 `CANCELLED` + `ABORTED` |
 | 端到端 | `TargetPolicyIntegrationTest` | `DENY` 配置下回环目标返回 `BLOCKED`，且不发起连接 |
+| 契约 | `OpenApiContractTest` | `/api/**` 映射与 `openapi.yaml` 双向一致、枚举/错误码覆盖、静态资源可访问 |
 
 设计取舍：
 
@@ -553,7 +569,7 @@ Actuator 暴露 `health,info,metrics,prometheus`。
 运行：
 
 ```bash
-./mvnw test     # 131 tests
+./mvnw test     # 134 tests
 ```
 
 ---
@@ -611,6 +627,12 @@ Actuator 暴露 `health,info,metrics,prometheus`。
 - **决策**：`TargetPolicy` 在解析地址之后、`connect` 之前按 CIDR 过滤；默认 `OFF` 保留本地验证，
   `DENY` 模式内置私网/回环/链路本地/组播列表；全部地址被拒返回 `BLOCKED`。
 - **代价**：默认不拦截内网，生产必须显式开启；换来默认体验与安全边界的平衡。
+
+### ADR-011 手写 OpenAPI 契约 + 漂移测试
+- **背景**：需要机器可读、可校验的 API 文档，但不想为 springdoc 增加运行时依赖。
+- **决策**：手写 `static/openapi.yaml`；用 SnakeYAML + `RequestMappingHandlerMapping`
+  做路径/方法/枚举的契约测试。
+- **代价**：spec 需手工维护；换来零运行时依赖，且 CI 能发现接口与文档脱节。
 
 ---
 
@@ -696,6 +718,11 @@ Tomcat 停止接收新请求并等待进行中的请求；线程池 `waitForTask
 不调用 `InetAddress.getByName`，所以非法输入不会变成一次 DNS 查询。方括号在
 `ProbeRequestNormalizer` 里去掉，探测阶段只处理裸字面量。
 
+**Q19：为什么不用 springdoc 生成 OpenAPI？**
+避免新增运行时依赖和启动期扫描；手写契约更可控，也能体现 API 设计意图。
+`OpenApiContractTest` 用 MVC 的映射表与契约做双向比对，足以在 CI 中发现“加了接口没写文档”
+或“删了接口没删文档”，同时校验状态枚举和错误码是否同步。
+
 ---
 
 ## 15. 已知限制
@@ -709,6 +736,8 @@ Tomcat 停止接收新请求并等待进行中的请求；线程池 `waitForTask
 7. 异步任务在进程停机时可能中断，且没有重试/恢复机制。
 8. 取消是协作式的：任务状态约 100ms 内变为 `CANCELLED`，但已阻塞的 socket 要等自身超时
    才释放线程（最长 `timeoutMs`，上限 10s）。
+9. OpenAPI 契约测试校验路径、方法、枚举与错误码，不做完整的 JSON Schema 校验；
+   完整校验需要额外的校验器依赖。
 
 ## 16. 演进路线
 

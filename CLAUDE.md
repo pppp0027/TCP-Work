@@ -117,6 +117,8 @@ ratelimit ──▶ common/config
 ## 9. 文档约定
 
 - 启动方式、API、配置变更 → 更新 `README.md`。
+- API 变更必须同步 `src/main/resources/static/openapi.yaml`；`OpenApiContractTest`
+  会让路径/方法/枚举的漂移构建失败。
 - 架构、并发、限流、存储、错误模型变更 → 更新 `docs/DESIGN.md`，
   并在 ADR 区补充「背景 / 决策 / 代价」。
 - 新的限制与取舍必须写入「已知限制」，不要隐藏。
@@ -125,7 +127,7 @@ ratelimit ──▶ common/config
 ## 10. 常用命令
 
 ```bash
-./mvnw test                  # 运行全部测试（当前 131 个）
+./mvnw test                  # 运行全部测试（当前 134 个）
 ./mvnw spring-boot:run       # 本地启动 :8080
 ./scripts/smoke-test.sh      # 端到端验证（服务需已启动）
 docker compose up --build -d # 容器方式启动
@@ -138,6 +140,7 @@ docker compose down
 - [ ] `./scripts/smoke-test.sh` 通过（健康检查、同步、异步、400）
 - [ ] 新增/修改配置已写入 README 配置表
 - [ ] 架构性变更已更新 `docs/DESIGN.md`
+- [ ] API 变更已同步 `openapi.yaml`（`OpenApiContractTest` 通过）
 - [ ] 没有引入第 2 节禁止的依赖
 - [ ] 错误路径返回 ProblemDetail，且不泄露堆栈
 - [ ] 新增阻塞逻辑已说明超时、容量与饱和行为
@@ -152,5 +155,6 @@ docker compose down
 - ✅ **P1-C（已完成）**：目标安全策略（`TargetPolicy`、CIDR、DNS 解析后过滤、`BLOCKED`）。
   测试 74 → 88。
 - ✅ **P1-D（已完成）**：IPv6 字面量（裸/方括号/zone id，纯字符串解析）。测试 88 → 131。
-- **P1**：OpenAPI/Swagger；请求合并（single-flight）。
+- ✅ **P1-E（已完成）**：OpenAPI 3 契约 + 漂移测试（路径/方法/枚举/错误码）。测试 131 → 134。
+- **P1**：请求合并（single-flight）；客户端并发舱壁（可选）。
 - **P2**：API Key 鉴权；SQLite/Redis 持久化；分布式限流与任务队列；ICMP/HTTP 探测器。

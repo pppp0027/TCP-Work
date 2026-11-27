@@ -7,10 +7,11 @@
 - 同步接口：单目标 / 小批量，请求内直接返回结果
 - 异步接口：大批量任务提交到后台执行，返回 `taskId`，轮询获取进度与结果
 - 任务取消：`DELETE /api/v1/tasks/{id}`，协作式取消；未完成目标标记 `ABORTED`，任务进入 `CANCELLED`
+- 目标安全策略：可选 `DENY`/`ALLOW` + CIDR；DNS 解析后按实际 IP 过滤，防 SSRF / DNS rebinding
 - 批量探测：一次最多 200 个目标（可配置），结果顺序与输入一致
 - 限流：自研令牌桶，按 `X-API-Key` 或客户端 IP 限流，超限返回 `429 + Retry-After`
 - 可观测：结构化日志 + traceId、Micrometer 指标、Prometheus 端点、健康检查
-- 工程化：Maven Wrapper、Docker 多阶段构建、Docker Compose、Makefile、CI、74 个自动化测试
+- 工程化：Maven Wrapper、Docker 多阶段构建、Docker Compose、Makefile、CI、88 个自动化测试
 
 详细设计、取舍与常见问题见 **[docs/DESIGN.md](docs/DESIGN.md)**；
 后续迭代的增强设计（任务取消已实现；请求合并、目标策略待实现）见
@@ -200,7 +201,29 @@ curl -i -X DELETE http://localhost:8080/api/v1/tasks/<taskId>
 | `DNS_FAILURE` | 域名解析失败（NXDOMAIN、SERVFAIL 等） |
 | `DNS_TIMEOUT` | 域名解析超出预算 |
 | `IO_ERROR` | 其他 I/O 错误 |
-| `ABORTED` | 批次总 deadline 或中断导致未完成 |
+| `BLOCKED` | 目标策略拒绝了所有解析地址，未发送任何报文 |
+| `ABORTED` | 批次 deadline、取消或中断导致未完成 |
+
+### 目标安全策略（可选）
+
+默认 `OFF`，保证本地 smoke 可以探测 `127.0.0.1`。开启 `DENY` 后内置拒绝列表立即生效：
+
+```bash
+PROBE_TARGET_POLICY_MODE=DENY ./mvnw spring-boot:run
+```
+
+```bash
+curl -sS -X POST http://localhost:8080/api/v1/probes \
+  -H 'Content-Type: application/json' \
+  -d '{"targets":[{"host":"127.0.0.1","port":8080}]}'
+# => status: BLOCKED, connectMs: 0
+```
+
+- 策略在 **DNS 解析之后、`connect` 之前** 按实际 `InetAddress` 判断；
+- 全部地址被拒 → `BLOCKED`，不发起连接；部分被拒 → 只探测允许的地址；
+- 连接使用已校验的地址，不存在 DNS rebinding 窗口；
+- 内置列表覆盖回环、私网、CGNAT、链路本地、组播、保留段与常见 IPv6 本地段；
+- 自定义列表通过 YAML 或 `SPRING_APPLICATION_JSON` 覆盖，非法 CIDR 会导致启动失败。
 
 ### 错误响应（RFC 9457 Problem Details）
 
@@ -274,6 +297,9 @@ done
 | `probe.global-max-concurrency` | `PROBE_GLOBAL_MAX_CONCURRENCY` | `128` | 进程级探测线程数 |
 | `probe.queue-capacity` | `PROBE_QUEUE_CAPACITY` | `1000` | 探测线程池队列长度 |
 | `probe.batch-deadline-ms` | `PROBE_BATCH_DEADLINE_MS` | `30000` | 单批次总 deadline |
+| `probe.target-policy.mode` | `PROBE_TARGET_POLICY_MODE` | `OFF` | `OFF` / `DENY` / `ALLOW` |
+| `probe.target-policy.deny-cidrs` | YAML / `SPRING_APPLICATION_JSON` | 内置私网列表 | `DENY` 模式使用的 CIDR 列表 |
+| `probe.target-policy.allow-cidrs` | YAML / `SPRING_APPLICATION_JSON` | 空 | `ALLOW` 模式使用的 CIDR 列表 |
 | `task.ttl` | `TASK_TTL` | `PT15M` | 终态任务保留时长 |
 | `task.max-tasks` | `TASK_MAX_TASKS` | `10000` | 内存任务上限 |
 | `task.worker-threads` | `TASK_WORKER_THREADS` | `4` | 异步任务 worker 数 |
@@ -342,13 +368,15 @@ tcp-probe-service/
 ./mvnw test
 ```
 
-当前共 **74** 个测试，全部通过：
+当前共 **88** 个测试，全部通过：
 
 | 测试类 | 数量 | 覆盖内容 |
 | --- | --- | --- |
 | `HostValidatorTest` | 30 | 主机名/IPv4/纯数字点分/边界与非法字符 |
 | `TokenBucketTest` | 5 | 令牌消耗、补充、容量上限、Retry-After（注入时钟，无 sleep） |
-| `SocketTcpProberTest` | 4 | 连接成功、拒绝、DNS 失败/超时（mock 解析器）、指标计数 |
+| `SocketTcpProberTest` | 6 | 成功/拒绝/DNS 失败、策略拦截、多地址过滤、指标计数 |
+| `CidrTest` | 6 | IPv4/IPv6 CIDR、前缀边界、host bits 掩码、mapped IPv6 |
+| `TargetPolicyTest` | 5 | OFF/DENY/ALLOW、混合地址过滤、非法 CIDR |
 | `ProbeBatchRunnerTest` | 6 | 顺序、并行度、进度回调、deadline 截断、饱和 503、协作式取消 |
 | `InMemoryTaskStoreTest` | 3 | TTL 清理、运行中任务保留、容量淘汰 |
 | `ProbeTaskTest` | 7 | `COMPLETED` / `PARTIAL` / `FAILED` / `CANCELLED` 状态机与竞态 |
@@ -356,6 +384,7 @@ tcp-probe-service/
 | `ProbeApiIntegrationTest` | 10 | 真实 HTTP：同步/异步/校验/畸形 JSON/404/DELETE 幂等 |
 | `RateLimitIntegrationTest` | 2 | 429、`Retry-After`、API Key 分桶隔离、限流不影响 `/healthz` |
 | `TaskCancellationIntegrationTest` | 1 | 慢探测下 `DELETE` → `202` → 轮询到 `CANCELLED` + `ABORTED` |
+| `TargetPolicyIntegrationTest` | 1 | `DENY` 配置下回环目标返回 `BLOCKED` |
 
 测试不依赖外网：连接类用例使用本地 `ServerSocket`，DNS 用例 mock 解析器
 （本机 WSL 的 DNS 会把 `.invalid` 通配解析，真实 DNS 失败无法稳定复现）。
@@ -370,8 +399,8 @@ tcp-probe-service/
   影响可控，文档已标注。
 - **取消是协作式的**：`DELETE` 后任务会在 ~100ms 内进入 `CANCELLED`，但已经阻塞在 `Socket.connect`
   的探测要等自身超时才释放线程（最长 `timeoutMs`，上限 10s）；未完成目标标记 `ABORTED`。
-- **SSRF 风险**：服务可探测任意可达地址。生产环境应在网关做目标网段白名单（如禁止内网/元数据地址），
-  并加认证。
+- **目标策略默认 OFF**：为保证本地 smoke 可以探测 `127.0.0.1`，默认不拦截内网；生产应设置
+  `PROBE_TARGET_POLICY_MODE=DENY`（内置私网/回环/链路本地拒绝列表）或 `ALLOW`，并叠加认证。
 - **无鉴权**：`X-API-Key` 目前只是限流维度，不是认证凭证。
 - **无持久化/审计**：探测结果仅保留在内存中，过期即删；需要审计时接入数据库或对象存储。
 - **限流为单机维度**：`trust-forwarded-for` 默认关闭，避免客户端伪造 IP 绕过限流；在可信代理后需显式开启。

@@ -22,6 +22,8 @@
 - 默认配置**不允许依赖外部服务**（数据库、缓存、消息队列）。
 - **探测失败不是 HTTP 失败**：目标不可达仍返回 `200` + `ProbeResult`；
   HTTP 4xx/5xx 只表示请求/服务本身出了问题。
+- 探测地址必须经过 `TargetPolicy`；默认 `OFF`，生产开启 `DENY`/`ALLOW`；
+  禁止绕过策略直接 `connect`。
 - 所有阻塞调用必须有：**超时、并发上限、队列上限、饱和行为**，缺一不可。
 - 禁止提交 `target/`、IDE 配置、密钥、Token、个人环境路径。
 
@@ -85,6 +87,7 @@ ratelimit ──▶ common/config
 - 取消：`DELETE /api/v1/tasks/{id}`；`PENDING`/终态 → `200`，`RUNNING` → `202`；
   未完成目标 `ABORTED`，任务终态 `CANCELLED`。
 - `ProbeStatus` 是公开契约：新增状态必须同步 README 表格与指标标签。
+  `BLOCKED` 表示目标策略拦截、未发送任何报文。
 - 时间戳统一 ISO-8601 UTC；耗时单位毫秒，保留两位小数。
 - 破坏性 API 变更必须同时更新 README 与 `docs/DESIGN.md`。
 
@@ -95,6 +98,7 @@ ratelimit ──▶ common/config
 - 禁止硬编码端口、超时、批量上限；常量只用于协议级硬边界
   （端口 `1..65535`、`timeoutMs >= 100`、协议批量 `<= 500`）。
 - 新增配置必须有安全默认值，保证零配置可启动。
+- 目标策略默认 `OFF`；CIDR 列表在启动时解析，非法值直接启动失败。
 
 ## 8. 测试约定
 
@@ -119,7 +123,7 @@ ratelimit ──▶ common/config
 ## 10. 常用命令
 
 ```bash
-./mvnw test                  # 运行全部测试（当前 74 个）
+./mvnw test                  # 运行全部测试（当前 88 个）
 ./mvnw spring-boot:run       # 本地启动 :8080
 ./scripts/smoke-test.sh      # 端到端验证（服务需已启动）
 docker compose up --build -d # 容器方式启动
@@ -143,5 +147,7 @@ docker compose down
   纯数字点分主机名）。测试 49 → 61。
 - ✅ **P1-A（已完成）**：任务取消（`CANCELLED` 状态、`DELETE /tasks/{id}`、协作式 100ms
   分片、`task_*` 指标、端到端测试）。测试 61 → 74。
-- **P1**：OpenAPI/Swagger；目标 CIDR 白名单；IPv6 字面量；请求合并（single-flight）。
+- ✅ **P1-C（已完成）**：目标安全策略（`TargetPolicy`、CIDR、DNS 解析后过滤、`BLOCKED`）。
+  测试 74 → 88。
+- **P1**：OpenAPI/Swagger；IPv6 字面量；请求合并（single-flight）。
 - **P2**：API Key 鉴权；SQLite/Redis 持久化；分布式限流与任务队列；ICMP/HTTP 探测器。

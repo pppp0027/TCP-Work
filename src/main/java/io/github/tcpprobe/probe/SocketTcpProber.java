@@ -14,6 +14,7 @@ import java.net.NoRouteToHostException;
 import java.net.Socket;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
+import java.util.List;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
@@ -43,13 +44,16 @@ public class SocketTcpProber implements TcpProber {
     private final ExecutorService dnsExecutor;
     private final ProbeProperties properties;
     private final ProbeMetrics metrics;
+    private final TargetPolicy targetPolicy;
 
     public SocketTcpProber(@Qualifier("dnsExecutor") ExecutorService dnsExecutor,
                            ProbeProperties properties,
-                           ProbeMetrics metrics) {
+                           ProbeMetrics metrics,
+                           TargetPolicy targetPolicy) {
         this.dnsExecutor = dnsExecutor;
         this.properties = properties;
         this.metrics = metrics;
+        this.targetPolicy = targetPolicy;
     }
 
     @Override
@@ -98,13 +102,23 @@ public class SocketTcpProber implements TcpProber {
                     dnsMs, 0.0, elapsedMs(startedAt), "dns returned no addresses");
         }
 
+        // Policy is applied to the resolved addresses, not the hostname. The exact
+        // InetAddress that passes this filter is the one used for connect(), so there
+        // is no DNS-rebinding window between validation and connection.
+        List<InetAddress> candidates = targetPolicy.filter(addresses);
+        if (candidates.isEmpty()) {
+            String blockedIp = addresses[0].getHostAddress();
+            return ProbeResult.failure(target, ProbeStatus.BLOCKED, blockedIp,
+                    dnsMs, 0.0, elapsedMs(startedAt), "target policy blocked address " + blockedIp);
+        }
+
         long deadline = startedAt + TimeUnit.MILLISECONDS.toNanos(options.timeoutMs());
         ProbeStatus lastStatus = ProbeStatus.TIMEOUT;
         String lastIp = null;
         String lastMessage = "no connection attempt was made";
         double lastConnectMs = 0.0;
 
-        for (InetAddress address : addresses) {
+        for (InetAddress address : candidates) {
             long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
             if (remainingMs <= 0) {
                 lastStatus = ProbeStatus.TIMEOUT;

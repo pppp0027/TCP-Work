@@ -26,6 +26,26 @@ probe:
   global-max-concurrency: ${PROBE_GLOBAL_MAX_CONCURRENCY:128}
   queue-capacity: ${PROBE_QUEUE_CAPACITY:1000}
   batch-deadline-ms: ${PROBE_BATCH_DEADLINE_MS:30000}
+  # SSRF / DNS-rebinding guard. OFF by default so a fresh clone can probe loopback;
+  # set PROBE_TARGET_POLICY_MODE=DENY to apply the deny list below.
+  target-policy:
+    mode: ${PROBE_TARGET_POLICY_MODE:OFF}
+    deny-cidrs:
+      - 0.0.0.0/8
+      - 10.0.0.0/8
+      - 100.64.0.0/10
+      - 127.0.0.0/8
+      - 169.254.0.0/16
+      - 172.16.0.0/12
+      - 192.168.0.0/16
+      - 224.0.0.0/4
+      - 240.0.0.0/4
+      - "::/128"
+      - "::1/128"
+      - "fc00::/7"
+      - "fe80::/10"
+      - "ff00::/8"
+    allow-cidrs: []
 
 # Async task store and worker pool.
 task:

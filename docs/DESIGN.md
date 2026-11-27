@@ -174,7 +174,8 @@ try (Socket socket = new Socket()) {
 | `UnknownHostException` | `DNS_FAILURE` | 域名解析失败 |
 | DNS 解析超过预算 | `DNS_TIMEOUT` | 解析器慢/不可用 |
 | 其他 `IOException` | `IO_ERROR` | 兜底 |
-| 批次 deadline / 中断 | `ABORTED` | 未得出结论，不代表目标不可达 |
+| 目标策略拒绝了所有解析地址 | `BLOCKED` | 未发送报文，需调整策略或目标 |
+| 批次 deadline / 取消 / 中断 | `ABORTED` | 未得出结论，不代表目标不可达 |
 
 > `ConnectException` 的 message 依赖 JDK 与操作系统。代码先按 message 关键字分类，
 > 无法识别时归为 `IO_ERROR`，不会误报成功。这是务实的权衡，已在代码中注明。
@@ -497,7 +498,7 @@ Actuator 暴露 `health,info,metrics,prometheus`。
 | --- | --- | --- |
 | 非法输入 / 注入 | 主机名正则 + 端口范围 + 批量上限；不使用 shell | 保持 |
 | 资源耗尽 | 超时、批量上限、线程池有界、批次 deadline、限流 | 配合网关限流 |
-| SSRF / 内网探测 | 不内置网段限制（会影响本地验证） | 网关或应用层加 CIDR 白名单 |
+| SSRF / 内网探测 | 可选 `TargetPolicy`：DNS 解析后按实际 IP 过滤，内置私网拒绝列表；默认 `OFF` | 生产开启 `DENY`/`ALLOW`，并叠加认证 |
 | 未授权访问 | 无认证 | API Key / mTLS / OAuth2 |
 | 错误信息泄露 | 500 不返回堆栈；`server.error.include-*: never` | 保持 |
 | 伪造客户端 IP | XFF 默认不信任 | 仅在可信代理后开启 |
@@ -513,12 +514,15 @@ Actuator 暴露 `health,info,metrics,prometheus`。
 | 纯单元 | `TokenBucketTest` | 注入时钟，无 sleep，覆盖突发/补充/上限/Retry-After |
 | 纯单元 | `InMemoryTaskStoreTest` | 固定时钟验证 TTL、遗留任务、容量淘汰 |
 | 纯单元 | `ProbeTaskTest` | `COMPLETED` / `PARTIAL` / `FAILED` / `CANCELLED` 状态机与状态所有权 |
-| 组件 | `SocketTcpProberTest` | 本地 `ServerSocket` 验证成功/拒绝；mock DNS executor 验证 `DNS_FAILURE`/`DNS_TIMEOUT` |
+| 纯单元 | `CidrTest` | IPv4/IPv6 CIDR、前缀边界、host bits 掩码、mapped IPv6 |
+| 纯单元 | `TargetPolicyTest` | `OFF`/`DENY`/`ALLOW`、混合地址过滤、非法 CIDR |
+| 组件 | `SocketTcpProberTest` | 成功/拒绝；mock DNS 验证 `DNS_FAILURE`/`DNS_TIMEOUT`；策略拦截与多地址过滤 |
 | 组件 | `ProbeBatchRunnerTest` | 顺序、并发上限、进度回调、deadline 截断、饱和 503、协作式取消 |
 | 组件 | `TaskServiceTest` | 提交饱和 → `503`、正常完成、取消 PENDING/RUNNING/终态、任务不存在 |
 | 端到端 | `ProbeApiIntegrationTest` | 随机端口启动完整应用，真实 HTTP 验证同步/异步/校验/畸形 JSON/404/DELETE 幂等 |
 | 端到端 | `RateLimitIntegrationTest` | 低容量配置下验证 429、`Retry-After`、API Key 分桶隔离、健康端点不受影响 |
 | 端到端 | `TaskCancellationIntegrationTest` | 慢探测下 `DELETE` → `202` → 轮询到 `CANCELLED` + `ABORTED` |
+| 端到端 | `TargetPolicyIntegrationTest` | `DENY` 配置下回环目标返回 `BLOCKED`，且不发起连接 |
 
 设计取舍：
 
@@ -531,7 +535,7 @@ Actuator 暴露 `health,info,metrics,prometheus`。
 运行：
 
 ```bash
-./mvnw test     # 74 tests
+./mvnw test     # 88 tests
 ```
 
 ---
@@ -583,6 +587,12 @@ Actuator 暴露 `health,info,metrics,prometheus`。
 - **决策**：`CancellationToken` + 100ms 分片检查；`PENDING` 直接 CAS 到 `CANCELLED`，
   `RUNNING` 只设置令牌，由 worker 发布终态。
 - **代价**：取消延迟最长 `timeoutMs`；换来无竞态的状态机，并与共享探测/请求合并兼容。
+
+### ADR-010 目标策略在 DNS 解析后按 IP 过滤
+- **背景**：服务可探测任意目标，存在 SSRF 与 DNS rebinding 风险；只校验 hostname 字符串不够。
+- **决策**：`TargetPolicy` 在解析地址之后、`connect` 之前按 CIDR 过滤；默认 `OFF` 保留本地验证，
+  `DENY` 模式内置私网/回环/链路本地/组播列表；全部地址被拒返回 `BLOCKED`。
+- **代价**：默认不拦截内网，生产必须显式开启；换来默认体验与安全边界的平衡。
 
 ---
 
@@ -658,6 +668,11 @@ Tomcat 停止接收新请求并等待进行中的请求；线程池 `waitForTask
 在 100ms 分片检查点观察到后停止提交/等待，未完成目标标记 `ABORTED`。强杀 socket 需要持有
 底层连接，且会与共享探测（single-flight）冲突；协作式取消的延迟被单目标超时约束，仍然有界。
 
+**Q17：SSRF / DNS rebinding 怎么防？**
+在 DNS 解析之后、`connect` 之前，用 `TargetPolicy` 对实际 `InetAddress` 做 CIDR 过滤；
+被拒地址不会进入连接循环。因为连接使用的是已校验的同一个 `InetAddress`，没有二次解析，
+所以不存在“校验时公网、连接时内网”的窗口。默认 `OFF`，生产开启 `DENY` 或 `ALLOW`。
+
 ---
 
 ## 15. 已知限制
@@ -665,7 +680,7 @@ Tomcat 停止接收新请求并等待进行中的请求；线程池 `waitForTask
 1. 任务与限流状态都在单进程内存中，重启丢失、无法多实例共享。
 2. IPv6 字面量未通过入参校验；通过域名解析出的 AAAA 地址可以正常探测。
 3. DNS 原生解析不可中断，极端情况下会占用 `dnsExecutor` 线程直到系统调用返回。
-4. 无认证；对任意目标发起探测存在 SSRF 风险，生产需网关/网段策略。
+4. 无认证；目标策略默认 `OFF`（保留本地验证），生产应开启 `DENY`/`ALLOW` 并在网关叠加认证。
 5. `/actuator` 未鉴权，生产应限制访问来源。
 6. 限流是单机、按 IP/Key 的粗粒度控制，不是分布式配额。
 7. 异步任务在进程停机时可能中断，且没有重试/恢复机制。

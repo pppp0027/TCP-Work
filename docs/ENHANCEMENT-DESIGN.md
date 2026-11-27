@@ -1,10 +1,11 @@
 # 增强设计：Iteration 2
 
-> 基线 commit：`caacfa8`　|　日期：2026-11-27　|　状态：**P0 + 亮点 A 已实施，亮点 B/C 待实现**
+> 基线 commit：`caacfa8`　|　日期：2026-11-27　|　状态：**P0 + 亮点 A/C 已实施，亮点 B 待实现**
 >
 > **实施状态（2026-11-27）**：P0 已完成（49 → 61，T1–T6 + 三个小修）；
 > **亮点 A（任务取消）已完成**（61 → 74，含 `DELETE`、`CANCELLED` 状态机、协作式取消与端到端测试）；
-> 亮点 B/C 与快速增强尚未实现。
+> **亮点 C（目标安全策略）已完成**（74 → 88，含 `TargetPolicy`、CIDR、DNS 解析后过滤、`BLOCKED`）；
+> 亮点 B（请求合并）与快速增强尚未实现。
 >
 > 关联文档：[README](../README.md)、[详细设计](DESIGN.md)、[项目约束](../CLAUDE.md)
 
@@ -529,7 +530,7 @@ sequenceDiagram
 
 ---
 
-## 6. 亮点 C：目标安全策略（SSRF / DNS rebinding）
+## 6. 亮点 C：目标安全策略（SSRF / DNS rebinding）（已实现）
 
 ### 6.1 威胁模型
 

@@ -22,6 +22,8 @@ public enum ProbeStatus {
     DNS_TIMEOUT,
     /** Any other socket I/O error. */
     IO_ERROR,
+    /** The target policy rejected every resolved address; no packet was sent. */
+    BLOCKED,
     /** The batch deadline or an interrupt stopped this probe before it concluded. */
     ABORTED
 }

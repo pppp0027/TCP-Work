@@ -97,7 +97,7 @@ tcp-probe-service/
 │   ├── application.yml
 │   └── static/openapi.yaml          # OpenAPI 3 契约（运行时 /openapi.yaml）
 ├── src/test/java/                   # 与主代码同构
-├── docs/DESIGN.md                   # 详细设计、ADR、设计问答
+├── docs/DESIGN.md                   # 详细设计、ADR、实现步骤
 ├── docs/ENHANCEMENT-DESIGN.md       # 迭代设计记录
 ├── CLAUDE.md                        # 工程约束（后续开发者/AI）
 ├── scripts/smoke-test.sh
@@ -217,6 +217,8 @@ curl -i -X DELETE http://localhost:8080/api/v1/tasks/<taskId>
 | `BLOCKED` | 目标策略拒绝了所有解析地址，未发报文 |
 | `ABORTED` | deadline、取消或中断导致未完成 |
 
+> 客户端应容忍未知状态值：新增 `ProbeStatus` / `TaskStatus` 对穷举 `switch` 是破坏性变更。
+
 ### 错误响应（RFC 9457）
 
 ```http
@@ -302,7 +304,7 @@ Retry-After: 1
 - **single-flight**：leader-follower，真实探测不二次提交到同一线程池；默认关闭；
 - **内存任务存储 + TTL**、**自研令牌桶**、**ProblemDetail + traceId**、**固定基数指标**。
 
-详细设计、ADR 和面试问答见 [docs/DESIGN.md](docs/DESIGN.md)。
+详细设计、ADR 和实现步骤见 [docs/DESIGN.md](docs/DESIGN.md)。
 
 ---
 
@@ -321,7 +323,7 @@ Retry-After: 1
 
 | 文档 | 内容 |
 | --- | --- |
-| [docs/DESIGN.md](docs/DESIGN.md) | 需求拆解、架构、并发模型、ADR、设计问答 |
+| [docs/DESIGN.md](docs/DESIGN.md) | 需求拆解、架构、并发模型、ADR、实现步骤 |
 | [docs/ENHANCEMENT-DESIGN.md](docs/ENHANCEMENT-DESIGN.md) | 迭代二增强设计记录 |
 | [CLAUDE.md](CLAUDE.md) | 后续开发的分层/并发/测试/文档约束 |
 | `/openapi.yaml` | 运行时 OpenAPI 3 契约 |

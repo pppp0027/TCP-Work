@@ -1,7 +1,6 @@
 # 设计文档
 
-本文记录 **为什么这样实现**：需求拆解、技术选型、核心流程、关键取舍、已知限制，
-以及面试中可能被追问的问题与回答要点。
+本文记录 **为什么这样实现**：需求拆解、技术选型、核心流程、关键取舍、实现步骤与已知限制。
 
 ---
 
@@ -55,11 +54,11 @@
 | --- | --- | --- | --- |
 | **Java 17 + Spring Boot 3.5** | 生态成熟；`java.net.Socket` 足够；JUC 线程池/信号量语义清晰；本机环境已就绪 | 启动比 Go 慢，镜像更大 | **采用** |
 | Go 1.22 + 标准库 | 单二进制、镜像小、goroutine 模型贴合网络探测 | 本机未安装；与既有技术栈不一致 | 备选 |
-| Python + FastAPI | 开发快 | GIL、异步细节易被追问，部署依赖多 | 不采用 |
+| Python + FastAPI | 开发快 | GIL、异步细节要求高，部署依赖多 | 不采用 |
 
 选择 Java 的核心原因不是“语言更强”，而是：**探测逻辑用 JDK 原生 API 完全可写**，
 而工程侧（配置、校验、拦截器、Actuator、测试）Spring Boot 能显著减少样板代码。
-面试需要讲清实现细节，因此优先选择自己能完整解释的栈。
+实现细节需要清晰可解释，因此优先选择自己能完整说明的栈。
 
 ### 2.2 关键依赖
 
@@ -72,7 +71,7 @@
 | `spring-boot-starter-test` | JUnit 5 / AssertJ / Mockito | 测试 |
 
 **没有引入**：任何 ping/tcping 封装库、Bucket4j/Guava RateLimiter、Redis、数据库、Lombok。
-探测、限流、存储逻辑都显式可见，方便面试逐行解释。
+探测、限流、存储逻辑都显式可见，便于逐行理解和维护。
 
 ---
 
@@ -607,7 +606,7 @@ Actuator 暴露 `health,info,metrics,prometheus`。
 ## 13. 关键决策记录（ADR 摘要）
 
 ### ADR-001 使用 Java 17 + Spring Boot 3.5
-- **背景**：需要 HTTP、校验、线程池、指标、测试，且要能在面试中解释清楚。
+- **背景**：需要 HTTP、校验、线程池、指标、测试，且每个实现细节都要能清楚解释。
 - **决策**：采用 Java 17 + Spring Boot 3.5，探测只用 JDK API。
 - **代价**：镜像比 Go 大，启动约 1s；换来成熟的工程生态。
 
@@ -672,97 +671,66 @@ Actuator 暴露 `health,info,metrics,prometheus`。
 
 ---
 
-## 14. 设计问答（面试准备）
+## 14. 设计意图与实现步骤
 
-**Q1：为什么用 TCP 连接而不是 ping/ICMP？**
-题目要求 TCP 探测。ICMP 需要 root/RAW socket，很多云环境禁用，而且 ICMP 通不代表端口可用。
-TCP 握手成功直接说明“目标端口可连接”，对服务可用性更有意义。`TcpProber` 接口可以扩展 ICMP 实现。
+### 14.1 设计意图
 
-**Q2：connect 成功就代表服务正常吗？**
-不代表。它只证明网络路径可达且端口在监听，不证明应用层协议正常（例如进程假死但仍 accept）。
-所以状态定义是“TCP 连通性”，不是“业务健康”。需要应用层探测时应增加 HTTP/自定义协议探测器。
+- **稳定优先**：所有外部调用都有超时，所有并发都有上限；过载时快速失败，而不是无限排队。
+- **可解释**：探测只用 JDK Socket，失败原因映射为明确的状态枚举，避免“一个布尔值走天下”。
+- **可验证**：核心逻辑可离线测试；DNS、时间、线程池都有可替换的边界。
+- **可演进**：`TcpProber`、`TaskStore` 是显式接口；内存实现是默认值，不是不可替换的假设。
+- **安全边界**：输入校验、资源上限、目标策略、限流分层生效；默认配置适合本地演示，生产有明确加固项。
 
-**Q3：`REFUSED` 和 `TIMEOUT` 有什么区别？**
-`REFUSED` 收到 RST，说明主机可达但端口没监听（或防火墙 reject）；`TIMEOUT` 没有任何响应，
-通常是防火墙 DROP、路由黑洞或网络不通。前者更像“服务没起”，后者更像“网络问题”。
+### 14.2 实现步骤
 
-**Q4：DNS 解析没有超时参数，你怎么处理？**
-把 `getAllByName` 提交到独立线程池，用 `Future.get(dnsTimeout)` 限时。超时后 `cancel(true)`，
-但原生解析可能不响应中断，所以线程池固定 16、且提交量受探测线程数约束，保证阻塞有界。
+1. **领域模型与探测引擎**
+   定义 `ProbeTarget / ProbeOptions / ProbeResult / ProbeStatus`；实现 `SocketTcpProber`，
+   用 `Socket.connect(addr, timeout)` 完成握手，把异常映射为 `REFUSED / TIMEOUT / UNREACHABLE /
+   RESET / DNS_FAILURE / DNS_TIMEOUT / IO_ERROR`，并分别记录 DNS 与连接耗时。
+2. **超时与 DNS 隔离**
+   `InetAddress.getAllByName` 没有超时参数，因此放入独立 `dnsExecutor`，用
+   `Future.get(dnsTimeout)` 限时；超时返回 `DNS_TIMEOUT`，底层解析线程由固定池限制。
+3. **批量编排与背压**
+   在 `ProbeBatchRunner` 中实现两层并发：提交侧信号量限制单请求在途数，全局定长线程池限制
+   进程并发；整批共享 deadline，超时目标标记 `ABORTED`；线程池使用有界队列 + `AbortPolicy`，
+   饱和时返回 `503`。
+4. **同步与异步 API**
+   `POST /api/v1/probes` 在请求内完成批次；`POST /api/v1/tasks` 交给任务 worker 执行，
+   返回 `taskId` 与 `Location`，由 `GET /api/v1/tasks/{id}` 轮询。两者共用同一批次执行器，
+   入参统一校验（host / port / 批量上限 / timeout），错误统一映射为 RFC 9457 ProblemDetail。
+5. **限流**
+   自研令牌桶（突发容量 + 匀速补充），按 `X-API-Key` 或 `remoteAddr` 分桶；桶集合用
+   access-order `LinkedHashMap` 限制容量；超限返回 `429` 与 `Retry-After`。
+6. **任务生命周期与取消**
+   `PENDING → RUNNING → COMPLETED / PARTIAL / FAILED / CANCELLED`。`PENDING` 可被 CAS 取消；
+   `RUNNING` 只设置取消令牌，worker 在 100ms 分片检查后发布终态；已完成目标保留结果，
+   未完成目标标记 `ABORTED`。任务结果存内存，带 TTL 与容量淘汰。
+7. **目标安全与 IPv6**
+   `TargetPolicy` 在 DNS 解析之后、`connect` 之前按实际 `InetAddress` 做 CIDR 过滤，
+   全部被拒返回 `BLOCKED`；策略默认 `OFF`，生产开启 `DENY`/`ALLOW`。IPv6 由
+   `Ipv6Literal` 纯字符串解析，支持压缩、内嵌 IPv4、方括号与 zone id，校验阶段不触发 DNS。
+8. **请求合并**
+   批内按 `(host, port, timeout)` 去重，一次探测结果回填到所有输入位置；跨请求可选
+   single-flight，leader 在调用线程同步执行，follower 有界等待同一结果；默认关闭，
+   避免改变时序语义。
+9. **可观测、契约与交付**
+   请求带 traceId 并写入 MDC；Micrometer 固定基数指标（状态、耗时、in-flight、去重/合并、
+   任务取消）；手写 OpenAPI 契约并用 MVC 映射表做漂移测试；Docker、Compose、smoke 脚本和 CI
+   保证交付可复现。
 
-**Q5：为什么用两个并发限制（信号量 + 线程池）？**
-线程池限制全局资源；信号量限制单个批次的在途任务，避免一个 200 目标请求占满 128 个线程。
-信号量在提交侧获取，防止任务占着线程等许可导致线程饥饿。
+### 14.3 关键设计约束
 
-**Q6：批次 deadline 到了，正在执行的探测怎么办？**
-标记为 `ABORTED` 并取消 Future。`CompletableFuture.cancel` 不会强制中断正在执行的 socket 调用，
-但每个 socket 自身有 connect 超时，所以底层调用会在有限时间内结束并释放 permit。
-客户端拿到的是“未得出结论”，而不是“不可达”。
-
-**Q7：为什么池满时返回 503 而不是排队？**
-探测是外部依赖型操作，排队只会把延迟放大到超时，并占住 HTTP 线程。
-快速失败让调用方退避重试，同时保护服务自身。`AbortPolicy` 是刻意选择。
-
-**Q8：限流为什么按 IP/API Key，而不是全局？**
-全局桶会让一个客户端打满后影响所有用户。按客户端分桶更公平。单机内存计数是明确的局限，
-多实例需要 Redis 或网关限流。
-
-**Q9：为什么不信任 X-Forwarded-For？**
-XFF 可以被客户端伪造。默认使用 TCP 连接的 `remoteAddr`；只有部署在可信代理后，
-显式开启 `ratelimit.trust-forwarded-for` 才读取 XFF。
-
-**Q10：任务存储为什么用 TTL？会不会删掉正在运行的任务？**
-已完成任务保留 15 分钟供轮询；运行中任务只有在创建超过 `4 × ttl` 时才视为遗留任务清理。
-正常批次有 30s deadline，不会被误删。
-
-**Q11：结果顺序如何保证？**
-提交时按输入顺序保存 `CompletableFuture` 列表，收集时按索引 `get`，因此输出顺序与输入一致，
-即使完成顺序不同。
-
-**Q12：一个任务的结果什么时候算 `COMPLETED`、什么时候算 `PARTIAL`？**
-所有目标都有最终结论（SUCCESS 或 REFUSED/TIMEOUT 等）→ `COMPLETED`；
-只要有目标因批次 deadline 被标记 `ABORTED` → `PARTIAL`；
-任务级异常（线程池饱和、内部错误）→ `FAILED`；
-客户端取消 → `CANCELLED`（优先于 `PARTIAL`）。
-
-**Q13：如何优雅停机？**
-Tomcat 停止接收新请求并等待进行中的请求；线程池 `waitForTasksToCompleteOnShutdown` 等待任务；
-总等待上限 20s。异步任务若未完成，重启后会丢失（内存存储的已知限制）。
-
-**Q14：为什么不用统一 `{code, message, data}` 返回？**
-成功返回资源本体、失败返回 RFC 9457，HTTP 语义清晰，Spring 原生支持。
-代价是两种结构，但对 HTTP API 是标准做法，也便于 OpenAPI 描述。
-
-**Q15：如果要做分布式部署，需要改什么？**
-1. `TaskStore` 换 Redis（任务 + TTL）；
-2. 限流换 Redis + Lua 或放到网关；
-3. `/readyz` 增加依赖检查；
-4. 任务执行改为队列消费（如 Redis Stream/Kafka），避免多实例重复执行。
-
-**Q16：任务取消是怎么实现的？为什么不是强杀 socket？**
-`DELETE` 只设置 `CancellationToken`；`PENDING` 直接 CAS 到 `CANCELLED`，`RUNNING` 由 worker
-在 100ms 分片检查点观察到后停止提交/等待，未完成目标标记 `ABORTED`。强杀 socket 需要持有
-底层连接，且会与共享探测（single-flight）冲突；协作式取消的延迟被单目标超时约束，仍然有界。
-
-**Q17：SSRF / DNS rebinding 怎么防？**
-在 DNS 解析之后、`connect` 之前，用 `TargetPolicy` 对实际 `InetAddress` 做 CIDR 过滤；
-被拒地址不会进入连接循环。因为连接使用的是已校验的同一个 `InetAddress`，没有二次解析，
-所以不存在“校验时公网、连接时内网”的窗口。默认 `OFF`，生产开启 `DENY` 或 `ALLOW`。
-
-**Q18：IPv6 字面量怎么校验，为什么不会触发 DNS？**
-`Ipv6Literal` 是纯字符串解析器：处理 `::` 压缩、内嵌 IPv4、zone id，按组数判断合法性；
-不调用 `InetAddress.getByName`，所以非法输入不会变成一次 DNS 查询。方括号在
-`ProbeRequestNormalizer` 里去掉，探测阶段只处理裸字面量。
-
-**Q19：为什么不用 springdoc 生成 OpenAPI？**
-避免新增运行时依赖和启动期扫描；手写契约更可控，也能体现 API 设计意图。
-`OpenApiContractTest` 用 MVC 的映射表与契约做双向比对，足以在 CI 中发现“加了接口没写文档”
-或“删了接口没删文档”，同时校验状态枚举和错误码是否同步。
-
-**Q20：single-flight 为什么默认关闭？合并会带来什么代价？**
-它把同一目标的“每个请求各发一次连接”变成“共享一次连接”，属于可观测的行为变化；
-follower 在等待期间占用探测线程，节省的是连接数而不是线程数。默认关闭、按需开启更稳妥。
-批内去重不受此影响，默认开启。
+- **探测语义**：`SUCCESS` 只代表 TCP 三次握手完成，不代表应用层健康；需要业务健康时另加协议探测。
+- **状态语义**：`REFUSED` 是收到 RST（端口未监听），`TIMEOUT` 是无响应（网络/防火墙 DROP）；
+  `ABORTED` 是未得出结论，不等于目标不可达；`BLOCKED` 是策略拦截，未发送报文。
+- **DNS 不可中断**：原生解析可能不响应中断；线程池固定、提交量受探测并发约束，阻塞有界。
+- **并发与过载**：信号量必须在提交侧获取；禁止无界队列；饱和时返回 503，而不是排队到超时。
+- **任务存储**：只保留终态任务至 TTL；运行中任务超过 `4 × ttl` 才视为遗留清理；接口预留 Redis。
+- **限流**：按客户端分桶，避免全局桶被单客户端拖垮；默认不信任 `X-Forwarded-For`。
+- **顺序与进度**：future 按输入索引保存与收集，输出顺序与输入一致；去重后 listener 按输入展开。
+- **错误模型**：成功返回资源本体，失败返回 `application/problem+json`；5xx 不泄露堆栈。
+- **兼容性**：新增 `ProbeStatus` / `TaskStatus` / `ErrorCode` 枚举值对穷举客户端是破坏性变更，
+  文档要求客户端容忍未知值。
 
 ---
 
@@ -785,15 +753,16 @@ follower 在等待期间占用探测线程，节省的是连接数而不是线�
 ## 16. 演进路线
 
 ```text
-短期（1 周）
-  ├─ OpenAPI 3 文档 + Swagger UI
+短期（可选增强）
+  ├─ Swagger UI（直接复用 /openapi.yaml）
   ├─ API Key 鉴权中间件
-  └─ 目标 CIDR 白名单/黑名单
+  ├─ 客户端并发舱壁
+  └─ 短 TTL 结果缓存
 
-中期（1 个月）
+中期
   ├─ Redis TaskStore + 分布式令牌桶
-  ├─ 任务取消接口 DELETE /tasks/{id}
-  └─ ICMP / HTTP 探测器（TcpProber 扩展）
+  ├─ ICMP / HTTP 探测器（TcpProber 扩展）
+  └─ 任务重试与幂等键
 
 长期
   ├─ 任务队列化（Redis Stream/Kafka）+ 多实例 worker

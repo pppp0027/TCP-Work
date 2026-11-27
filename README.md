@@ -304,6 +304,7 @@ tcp-probe-service/
 │   └── web/             # Controller、DTO、全局异常处理、请求归一化
 ├── src/test/java/       # 单元测试 + 端到端集成测试
 ├── docs/DESIGN.md       # 详细设计、决策记录、设计问答
+├── CLAUDE.md            # 后续开发的工程约束（分层/并发/测试/文档）
 ├── scripts/smoke-test.sh
 ├── Dockerfile
 ├── docker-compose.yml

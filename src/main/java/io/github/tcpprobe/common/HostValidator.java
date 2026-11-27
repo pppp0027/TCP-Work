@@ -27,6 +27,11 @@ public final class HostValidator {
         if (host.matches(IPV4_PATTERN)) {
             return isValidIpv4(host);
         }
+        // A digits-and-dots string that is not a valid IPv4 literal is almost certainly a
+        // mistyped address (1.2.3, 999.999.999, 1.2.3.4.5); do not fall back to hostname.
+        if (host.matches("[0-9.]+")) {
+            return false;
+        }
         String value = host.endsWith(".") ? host.substring(0, host.length() - 1) : host;
         if (value.isEmpty() || value.length() > MAX_HOST_LENGTH) {
             return false;

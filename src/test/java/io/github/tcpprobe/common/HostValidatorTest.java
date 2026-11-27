@@ -18,8 +18,7 @@ class HostValidatorTest {
             "xn--fsq.com",
             "127.0.0.1",
             "0.0.0.0",
-            "255.255.255.255",
-            "1.2.3"
+            "255.255.255.255"
     })
     void acceptsValidHosts(String host) {
         assertThat(HostValidator.isValid(host)).as(host).isTrue();
@@ -38,6 +37,10 @@ class HostValidatorTest {
             "example..com",
             "999.1.1.1",
             "256.0.0.1",
+            "1.2.3",
+            "1.2.3.4.5",
+            "999.999.999",
+            "12345",
             "::1",
             "[::1]",
             "host:80"

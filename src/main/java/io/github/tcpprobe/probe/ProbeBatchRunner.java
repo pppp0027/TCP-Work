@@ -103,6 +103,8 @@ public class ProbeBatchRunner {
                     }
                 }, probeExecutor));
             } catch (RejectedExecutionException e) {
+                // ThreadPoolTaskExecutor wraps JDK rejections in TaskRejectedException,
+                // which extends RejectedExecutionException.
                 permits.release();
                 throw new BusinessException(ErrorCode.CAPACITY_EXCEEDED, "probe executor is saturated, retry later");
             }

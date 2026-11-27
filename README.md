@@ -9,7 +9,7 @@
 - 批量探测：一次最多 200 个目标（可配置），结果顺序与输入一致
 - 限流：自研令牌桶，按 `X-API-Key` 或客户端 IP 限流，超限返回 `429 + Retry-After`
 - 可观测：结构化日志 + traceId、Micrometer 指标、Prometheus 端点、健康检查
-- 工程化：Maven Wrapper、Docker 多阶段构建、Docker Compose、Makefile、CI、49 个自动化测试
+- 工程化：Maven Wrapper、Docker 多阶段构建、Docker Compose、Makefile、CI、61 个自动化测试
 
 详细设计、取舍与常见问题见 **[docs/DESIGN.md](docs/DESIGN.md)**；
 后续迭代的增强设计（任务取消、请求合并、目标策略）见 **[docs/ENHANCEMENT-DESIGN.md](docs/ENHANCEMENT-DESIGN.md)**。
@@ -321,17 +321,19 @@ tcp-probe-service/
 ./mvnw test
 ```
 
-当前共 **49** 个测试，全部通过：
+当前共 **61** 个测试，全部通过：
 
 | 测试类 | 数量 | 覆盖内容 |
 | --- | --- | --- |
-| `HostValidatorTest` | 27 | 主机名/IPv4/边界与非法字符 |
+| `HostValidatorTest` | 30 | 主机名/IPv4/纯数字点分/边界与非法字符 |
 | `TokenBucketTest` | 5 | 令牌消耗、补充、容量上限、Retry-After（注入时钟，无 sleep） |
 | `SocketTcpProberTest` | 4 | 连接成功、拒绝、DNS 失败/超时（mock 解析器）、指标计数 |
-| `ProbeBatchRunnerTest` | 2 | 结果顺序、并行度上限、进度回调 |
+| `ProbeBatchRunnerTest` | 4 | 结果顺序、并行度上限、进度回调、deadline 截断、饱和 503 |
 | `InMemoryTaskStoreTest` | 3 | TTL 清理、运行中任务保留、容量淘汰 |
-| `ProbeApiIntegrationTest` | 7 | 真实 HTTP：同步/异步/校验/404/健康检查 |
-| `RateLimitIntegrationTest` | 1 | 429、`Retry-After`、限流不影响 `/healthz` |
+| `ProbeTaskTest` | 3 | `COMPLETED` / `PARTIAL` / `FAILED` 判定 |
+| `TaskServiceTest` | 2 | 提交饱和 → `503`、正常完成与存储 |
+| `ProbeApiIntegrationTest` | 8 | 真实 HTTP：同步/异步/校验/畸形 JSON/404/健康检查 |
+| `RateLimitIntegrationTest` | 2 | 429、`Retry-After`、API Key 分桶隔离、限流不影响 `/healthz` |
 
 测试不依赖外网：连接类用例使用本地 `ServerSocket`，DNS 用例 mock 解析器
 （本机 WSL 的 DNS 会把 `.invalid` 通配解析，真实 DNS 失败无法稳定复现）。

@@ -1,16 +1,21 @@
 package io.github.tcpprobe.probe;
 
+import io.github.tcpprobe.common.BusinessException;
+import io.github.tcpprobe.common.ErrorCode;
 import io.github.tcpprobe.config.ProbeProperties;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.core.task.TaskRejectedException;
 
 import java.util.List;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class ProbeBatchRunnerTest {
 
@@ -65,5 +70,45 @@ class ProbeBatchRunnerTest {
                 ProbeProperties.defaults());
 
         assertThat(runner.run(List.of(), 1000, null)).isEmpty();
+    }
+
+    @Test
+    void abortsProbesWhenBatchDeadlineExpires() {
+        TcpProber slowProber = (target, options) -> {
+            try {
+                Thread.sleep(300);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return ProbeResult.success(target, "127.0.0.1", 0.1, 300.0, 300.0);
+        };
+        ProbeProperties properties = new ProbeProperties(2000, 10000, 2000, 200, 2, 8, 100, 100);
+        ProbeBatchRunner runner = new ProbeBatchRunner(slowProber, pool, properties);
+        List<ProbeTarget> targets = IntStream.range(0, 4)
+                .mapToObj(i -> new ProbeTarget("host" + i + ".example.com", 443))
+                .toList();
+
+        long startedAt = System.nanoTime();
+        List<ProbeResult> results = runner.run(targets, 1000, null);
+        long elapsedMs = (System.nanoTime() - startedAt) / 1_000_000;
+
+        assertThat(results).hasSize(4);
+        assertThat(results).allMatch(result -> result.status() == ProbeStatus.ABORTED);
+        assertThat(elapsedMs).isLessThan(1000);
+    }
+
+    @Test
+    void surfacesCapacityExceededWhenExecutorRejects() {
+        Executor rejecting = command -> {
+            throw new TaskRejectedException("saturated");
+        };
+        ProbeBatchRunner runner = new ProbeBatchRunner(
+                (target, options) -> ProbeResult.success(target, "127.0.0.1", 0.1, 0.1, 0.2),
+                rejecting,
+                ProbeProperties.defaults());
+
+        assertThatThrownBy(() -> runner.run(List.of(new ProbeTarget("example.com", 443)), 1000, null))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.code()).isEqualTo(ErrorCode.CAPACITY_EXCEEDED));
     }
 }

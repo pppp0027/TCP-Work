@@ -465,26 +465,28 @@ Actuator 暴露 `health,info,metrics,prometheus`。
 
 | 层次 | 测试 | 说明 |
 | --- | --- | --- |
-| 纯单元 | `HostValidatorTest` | 主机名/IPv4 边界，27 个用例 |
+| 纯单元 | `HostValidatorTest` | 主机名/IPv4/纯数字点分边界，30 个用例 |
 | 纯单元 | `TokenBucketTest` | 注入时钟，无 sleep，覆盖突发/补充/上限/Retry-After |
 | 纯单元 | `InMemoryTaskStoreTest` | 固定时钟验证 TTL、遗留任务、容量淘汰 |
+| 纯单元 | `ProbeTaskTest` | `COMPLETED` / `PARTIAL` / `FAILED` 状态判定 |
 | 组件 | `SocketTcpProberTest` | 本地 `ServerSocket` 验证成功/拒绝；mock DNS executor 验证 `DNS_FAILURE`/`DNS_TIMEOUT` |
-| 组件 | `ProbeBatchRunnerTest` | 假探测器验证顺序、并发上限、进度回调 |
-| 端到端 | `ProbeApiIntegrationTest` | 随机端口启动完整应用，真实 HTTP 验证同步/异步/校验/404 |
-| 端到端 | `RateLimitIntegrationTest` | 低容量配置下验证 429、`Retry-After`、健康端点不受影响 |
+| 组件 | `ProbeBatchRunnerTest` | 顺序、并发上限、进度回调、批次 deadline 截断、线程池饱和 503 |
+| 组件 | `TaskServiceTest` | 提交饱和 → `503`、正常完成与任务存储 |
+| 端到端 | `ProbeApiIntegrationTest` | 随机端口启动完整应用，真实 HTTP 验证同步/异步/校验/畸形 JSON/404 |
+| 端到端 | `RateLimitIntegrationTest` | 低容量配置下验证 429、`Retry-After`、API Key 分桶隔离、健康端点不受影响 |
 
 设计取舍：
 
 - **不依赖外网**：连接测试全部指向本地回环地址；
 - **DNS 失败用 mock**：本机 WSL 的 DNS 会把 `.invalid` 通配解析到 `198.18.0.14`，
   真实 DNS 失败无法稳定复现，因此对解析器做 mock，验证的是错误映射逻辑；
-- **唯一的时间等待**是并发测试中的 `Thread.sleep(25)`，用于制造交叠；
+- 时间等待只出现在并发交叠与异步轮询测试中（25ms / 50ms，以及 deadline 用例的 300ms 慢探测器）；
   限流和 TTL 测试均通过注入时钟完成，无 flaky sleep。
 
 运行：
 
 ```bash
-./mvnw test     # 49 tests
+./mvnw test     # 61 tests
 ```
 
 ---

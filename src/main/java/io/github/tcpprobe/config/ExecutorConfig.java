@@ -80,7 +80,8 @@ public class ExecutorConfig {
         executor.setWaitForTasksToCompleteOnShutdown(true);
         executor.setAwaitTerminationSeconds(20);
         executor.setRejectedExecutionHandler(new ThreadPoolExecutor.AbortPolicy());
-        executor.initialize();
+        // Spring initializes the bean (InitializingBean.afterPropertiesSet); calling
+        // initialize() here would create the underlying pool twice.
         return executor;
     }
 

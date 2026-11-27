@@ -7,6 +7,9 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -96,8 +99,26 @@ class ProbeApiIntegrationTest {
                 .getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(rest.postForEntity("/api/v1/probes", body("127.0.0.1", 70000, null), JsonNode.class)
                 .getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-        assertThat(rest.postForEntity("/api/v1/probes", body("127.0.0.1", 80, 1), JsonNode.class)
-                .getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+
+        ResponseEntity<JsonNode> tooSmallTimeout = rest.postForEntity(
+                "/api/v1/probes", body("127.0.0.1", 80, 99), JsonNode.class);
+        assertThat(tooSmallTimeout.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(tooSmallTimeout.getBody().path("errors").path("timeoutMs").asText()).isNotBlank();
+    }
+
+    @Test
+    void rejectsMalformedJson() {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+
+        ResponseEntity<JsonNode> response = rest.exchange("/api/v1/probes", HttpMethod.POST,
+                new HttpEntity<>("{\"targets\":[", headers), JsonNode.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody().path("code").asText()).isEqualTo("INVALID_ARGUMENT");
+        assertThat(response.getHeaders().getContentType())
+                .isNotNull()
+                .matches(mediaType -> mediaType.isCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON));
     }
 
     @Test

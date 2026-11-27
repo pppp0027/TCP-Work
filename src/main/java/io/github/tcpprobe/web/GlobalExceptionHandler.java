@@ -96,7 +96,11 @@ public class GlobalExceptionHandler {
             problem.setTitle("HTTP_" + status.value());
             problem.setDetail(ex.getMessage());
             decorate(problem, request);
-            log.atWarn().setCause(ex).log("request rejected with {}", status.value());
+            if (status.is4xxClientError()) {
+                log.debug("request rejected with {}: {}", status.value(), ex.getMessage());
+            } else {
+                log.error("request failed with {}", status.value(), ex);
+            }
             return ResponseEntity.status(status)
                     .contentType(MediaType.APPLICATION_PROBLEM_JSON)
                     .body(problem);

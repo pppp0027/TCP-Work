@@ -115,7 +115,7 @@ ratelimit ──▶ common/config
 ## 10. 常用命令
 
 ```bash
-./mvnw test                  # 运行全部测试（当前 49 个）
+./mvnw test                  # 运行全部测试（当前 61 个）
 ./mvnw spring-boot:run       # 本地启动 :8080
 ./scripts/smoke-test.sh      # 端到端验证（服务需已启动）
 docker compose up --build -d # 容器方式启动
@@ -134,9 +134,8 @@ docker compose down
 
 ## 12. 当前待办（截至 2026-11-27）
 
-- **P0**：补齐失败分支测试 —— 批次 deadline → `PARTIAL/ABORTED`、线程池饱和 → `503`、
-  按 `X-API-Key` 分桶、畸形 JSON → 400；干净目录 clone 后完整验证一遍。
-- **P0**：小修 —— `ExecutorConfig` 手动 `initialize()` 与 Spring 生命周期重复；
-  4xx 错误日志不打异常堆栈；`HostValidator` 收紧纯数字点分主机名（如 `1.2.3`）。
+- ✅ **P0（已完成）**：失败分支测试（deadline → `PARTIAL/ABORTED`、线程池饱和 → `503`、
+  API Key 分桶、畸形 JSON、timeout 下限）与三个小修（线程池重复初始化、4xx 堆栈日志、
+  纯数字点分主机名）。测试 49 → 61。
 - **P1**：`DELETE /api/v1/tasks/{id}` 任务取消；OpenAPI/Swagger；目标 CIDR 白名单；IPv6 字面量。
 - **P2**：API Key 鉴权；SQLite/Redis 持久化；分布式限流与任务队列；ICMP/HTTP 探测器。

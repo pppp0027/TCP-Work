@@ -54,9 +54,60 @@ class ProbeTaskTest {
         assertThat(task.finishedAt()).isEqualTo(NOW.plusSeconds(1));
     }
 
+    @Test
+    void cancelsPendingTaskImmediately() {
+        ProbeTask task = ProbeTask.pending("task-1", List.of(TARGET), 1000, NOW);
+
+        assertThat(task.requestCancel(NOW.plusSeconds(1))).isEqualTo(CancelDisposition.CANCELLED);
+
+        assertThat(task.status()).isEqualTo(TaskStatus.CANCELLED);
+        assertThat(task.isCancellationRequested()).isTrue();
+        assertThat(task.finishedAt()).isEqualTo(NOW.plusSeconds(1));
+        assertThat(task.startedAt()).isNull();
+        // A queued worker that starts after cancellation must not probe.
+        assertThat(task.markRunning(NOW.plusSeconds(2))).isFalse();
+        assertThat(task.status()).isEqualTo(TaskStatus.CANCELLED);
+    }
+
+    @Test
+    void requestsCancellationForRunningTask() {
+        ProbeTask task = runningTask();
+
+        assertThat(task.requestCancel(NOW.plusSeconds(1))).isEqualTo(CancelDisposition.REQUESTED);
+
+        assertThat(task.status()).isEqualTo(TaskStatus.RUNNING);
+        assertThat(task.isCancellationRequested()).isTrue();
+        assertThat(task.cancelRequestedAt()).isEqualTo(NOW.plusSeconds(1));
+    }
+
+    @Test
+    void completeAfterCancellationMarksTaskCancelled() {
+        ProbeTask task = runningTask();
+        task.requestCancel(NOW.plusSeconds(1));
+
+        task.complete(List.of(ProbeResult.success(TARGET, "127.0.0.1", 0.1, 0.2, 0.3)),
+                NOW.plusSeconds(2));
+
+        assertThat(task.status()).isEqualTo(TaskStatus.CANCELLED);
+        assertThat(task.finishedAt()).isEqualTo(NOW.plusSeconds(2));
+        assertThat(task.results()).hasSize(1);
+    }
+
+    @Test
+    void cancellingTerminalTaskIsNoOp() {
+        ProbeTask task = runningTask();
+        task.complete(List.of(ProbeResult.success(TARGET, "127.0.0.1", 0.1, 0.2, 0.3)),
+                NOW.plusSeconds(1));
+
+        assertThat(task.requestCancel(NOW.plusSeconds(2))).isEqualTo(CancelDisposition.ALREADY_TERMINAL);
+
+        assertThat(task.status()).isEqualTo(TaskStatus.COMPLETED);
+        assertThat(task.isCancellationRequested()).isFalse();
+    }
+
     private static ProbeTask runningTask() {
         ProbeTask task = ProbeTask.pending("task-1", List.of(TARGET), 1000, NOW);
-        task.markRunning(NOW);
+        assertThat(task.markRunning(NOW)).isTrue();
         return task;
     }
 }

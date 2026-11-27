@@ -12,5 +12,7 @@ public enum TaskStatus {
     /** The batch deadline cut some targets short; see ABORTED results. */
     PARTIAL,
     /** The task itself failed (capacity rejection, unexpected error, shutdown). */
-    FAILED
+    FAILED,
+    /** The client cancelled the task; unfinished targets are reported as ABORTED. */
+    CANCELLED
 }

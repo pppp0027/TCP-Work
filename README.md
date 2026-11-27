@@ -6,13 +6,15 @@
 
 - 同步接口：单目标 / 小批量，请求内直接返回结果
 - 异步接口：大批量任务提交到后台执行，返回 `taskId`，轮询获取进度与结果
+- 任务取消：`DELETE /api/v1/tasks/{id}`，协作式取消；未完成目标标记 `ABORTED`，任务进入 `CANCELLED`
 - 批量探测：一次最多 200 个目标（可配置），结果顺序与输入一致
 - 限流：自研令牌桶，按 `X-API-Key` 或客户端 IP 限流，超限返回 `429 + Retry-After`
 - 可观测：结构化日志 + traceId、Micrometer 指标、Prometheus 端点、健康检查
-- 工程化：Maven Wrapper、Docker 多阶段构建、Docker Compose、Makefile、CI、61 个自动化测试
+- 工程化：Maven Wrapper、Docker 多阶段构建、Docker Compose、Makefile、CI、74 个自动化测试
 
 详细设计、取舍与常见问题见 **[docs/DESIGN.md](docs/DESIGN.md)**；
-后续迭代的增强设计（任务取消、请求合并、目标策略）见 **[docs/ENHANCEMENT-DESIGN.md](docs/ENHANCEMENT-DESIGN.md)**。
+后续迭代的增强设计（任务取消已实现；请求合并、目标策略待实现）见
+**[docs/ENHANCEMENT-DESIGN.md](docs/ENHANCEMENT-DESIGN.md)**。
 
 ---
 
@@ -72,6 +74,7 @@ Base URL：`http://localhost:8080`
 | `POST` | `/api/v1/probes` | 同步探测，返回完整结果 |
 | `POST` | `/api/v1/tasks` | 异步探测，`202` 返回 `taskId` 与 `Location` |
 | `GET` | `/api/v1/tasks/{id}` | 查询任务状态、进度与结果 |
+| `DELETE` | `/api/v1/tasks/{id}` | 取消任务；`PENDING`/终态返回 `200`，`RUNNING` 返回 `202` |
 | `GET` | `/healthz` | 存活检查（不参与限流） |
 | `GET` | `/readyz` | 就绪检查（不参与限流） |
 | `GET` | `/api/v1/version` | 版本与构建信息 |
@@ -145,6 +148,7 @@ Content-Type: application/json
 {
   "taskId": "cc64de10-f3e8-4872-bc55-3939960a6690",
   "status": "RUNNING",
+  "cancelRequested": false,
   "total": 1,
   "completed": 0,
   "timeoutMs": 2000,
@@ -164,8 +168,25 @@ curl -sS http://localhost:8080/api/v1/tasks/<taskId>
 ```
 
 任务终态：`COMPLETED`（全部目标有最终结果）、`PARTIAL`（批次 deadline 截断，部分目标
-`ABORTED`）、`FAILED`（任务级失败，如线程池饱和）。运行中 `results` 为空数组，
-`completed` 会随结果产生而递增。
+`ABORTED`）、`FAILED`（任务级失败，如线程池饱和）、`CANCELLED`（客户端取消）。
+运行中 `results` 为空数组，`completed` 会随结果产生而递增。
+
+取消任务：
+
+```bash
+curl -i -X DELETE http://localhost:8080/api/v1/tasks/<taskId>
+```
+
+| 场景 | HTTP | 行为 |
+| --- | --- | --- |
+| `PENDING` | `200` | 立即转为 `CANCELLED` |
+| `RUNNING` | `202` | 设置取消令牌；worker 在下一个 100ms 检查点停止 |
+| 已终态 | `200` | 幂等返回当前状态 |
+| 不存在 | `404` | `TASK_NOT_FOUND` |
+
+取消是**协作式**的：已经阻塞在 `Socket.connect` 的探测会运行到自身超时（最长
+`timeoutMs`），任务状态先变为 `CANCELLED`；已完成的目标保留真实结果，未完成目标标记
+`ABORTED` 且 `message` 为 `cancelled by client`。
 
 ### 探测状态
 
@@ -321,19 +342,20 @@ tcp-probe-service/
 ./mvnw test
 ```
 
-当前共 **61** 个测试，全部通过：
+当前共 **74** 个测试，全部通过：
 
 | 测试类 | 数量 | 覆盖内容 |
 | --- | --- | --- |
 | `HostValidatorTest` | 30 | 主机名/IPv4/纯数字点分/边界与非法字符 |
 | `TokenBucketTest` | 5 | 令牌消耗、补充、容量上限、Retry-After（注入时钟，无 sleep） |
 | `SocketTcpProberTest` | 4 | 连接成功、拒绝、DNS 失败/超时（mock 解析器）、指标计数 |
-| `ProbeBatchRunnerTest` | 4 | 结果顺序、并行度上限、进度回调、deadline 截断、饱和 503 |
+| `ProbeBatchRunnerTest` | 6 | 顺序、并行度、进度回调、deadline 截断、饱和 503、协作式取消 |
 | `InMemoryTaskStoreTest` | 3 | TTL 清理、运行中任务保留、容量淘汰 |
-| `ProbeTaskTest` | 3 | `COMPLETED` / `PARTIAL` / `FAILED` 判定 |
-| `TaskServiceTest` | 2 | 提交饱和 → `503`、正常完成与存储 |
-| `ProbeApiIntegrationTest` | 8 | 真实 HTTP：同步/异步/校验/畸形 JSON/404/健康检查 |
+| `ProbeTaskTest` | 7 | `COMPLETED` / `PARTIAL` / `FAILED` / `CANCELLED` 状态机与竞态 |
+| `TaskServiceTest` | 6 | 提交饱和、正常完成、取消 PENDING/RUNNING/终态、任务不存在 |
+| `ProbeApiIntegrationTest` | 10 | 真实 HTTP：同步/异步/校验/畸形 JSON/404/DELETE 幂等 |
 | `RateLimitIntegrationTest` | 2 | 429、`Retry-After`、API Key 分桶隔离、限流不影响 `/healthz` |
+| `TaskCancellationIntegrationTest` | 1 | 慢探测下 `DELETE` → `202` → 轮询到 `CANCELLED` + `ABORTED` |
 
 测试不依赖外网：连接类用例使用本地 `ServerSocket`，DNS 用例 mock 解析器
 （本机 WSL 的 DNS 会把 `.invalid` 通配解析，真实 DNS 失败无法稳定复现）。
@@ -346,6 +368,8 @@ tcp-probe-service/
 - **IPv6 字面量**：校验层只接受 hostname / IPv4；hostname 若解析出 AAAA 记录，探测层可正常连接 IPv6。
 - **DNS 解析线程不可中断**：`cancel(true)` 后原生 resolver 仍可能占住线程；线程池固定 16 且队列有界，
   影响可控，文档已标注。
+- **取消是协作式的**：`DELETE` 后任务会在 ~100ms 内进入 `CANCELLED`，但已经阻塞在 `Socket.connect`
+  的探测要等自身超时才释放线程（最长 `timeoutMs`，上限 10s）；未完成目标标记 `ABORTED`。
 - **SSRF 风险**：服务可探测任意可达地址。生产环境应在网关做目标网段白名单（如禁止内网/元数据地址），
   并加认证。
 - **无鉴权**：`X-API-Key` 目前只是限流维度，不是认证凭证。

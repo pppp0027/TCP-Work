@@ -65,6 +65,8 @@ ratelimit ──▶ common/config
 | 单批次 deadline | `probe.batch-deadline-ms`（默认 30s），超时标记 `ABORTED` |
 
 - **禁止**在任务内部阻塞等待 permit（会导致线程饥饿）。
+- **取消**：`RUNNING → 终态` 只能由 worker 发布；`cancel` 只设置 `CancellationToken`；
+  等待结果必须 100ms 分片检查令牌，禁止一次 `Future.get(整个 deadline)`。
 - **禁止**使用无界队列、无限等待、`CompletableFuture` 默认 ForkJoinPool。
 - 异步统一走显式线程池；不要使用 `@Async` 隐藏线程配置。
 - 新增阻塞点必须写明：线程池、队列上限、超时、饱和行为。
@@ -78,8 +80,10 @@ ratelimit ──▶ common/config
 - 错误码保持稳定，只增不改：
   `INVALID_ARGUMENT(400)`、`TASK_NOT_FOUND(404)`、`RATE_LIMITED(429)`、
   `CAPACITY_EXCEEDED(503)`、`INTERNAL_ERROR(500)`。
-- 异步：`202 + Location`，终态 `COMPLETED / PARTIAL / FAILED`；
-  `ABORTED` 结果意味着批次 deadline 截断，不代表目标不可达。
+- 异步：`202 + Location`，终态 `COMPLETED / PARTIAL / FAILED / CANCELLED`；
+  `ABORTED` 结果意味着批次 deadline 截断或客户端取消，不代表目标不可达。
+- 取消：`DELETE /api/v1/tasks/{id}`；`PENDING`/终态 → `200`，`RUNNING` → `202`；
+  未完成目标 `ABORTED`，任务终态 `CANCELLED`。
 - `ProbeStatus` 是公开契约：新增状态必须同步 README 表格与指标标签。
 - 时间戳统一 ISO-8601 UTC；耗时单位毫秒，保留两位小数。
 - 破坏性 API 变更必须同时更新 README 与 `docs/DESIGN.md`。
@@ -115,7 +119,7 @@ ratelimit ──▶ common/config
 ## 10. 常用命令
 
 ```bash
-./mvnw test                  # 运行全部测试（当前 61 个）
+./mvnw test                  # 运行全部测试（当前 74 个）
 ./mvnw spring-boot:run       # 本地启动 :8080
 ./scripts/smoke-test.sh      # 端到端验证（服务需已启动）
 docker compose up --build -d # 容器方式启动
@@ -137,5 +141,7 @@ docker compose down
 - ✅ **P0（已完成）**：失败分支测试（deadline → `PARTIAL/ABORTED`、线程池饱和 → `503`、
   API Key 分桶、畸形 JSON、timeout 下限）与三个小修（线程池重复初始化、4xx 堆栈日志、
   纯数字点分主机名）。测试 49 → 61。
-- **P1**：`DELETE /api/v1/tasks/{id}` 任务取消；OpenAPI/Swagger；目标 CIDR 白名单；IPv6 字面量。
+- ✅ **P1-A（已完成）**：任务取消（`CANCELLED` 状态、`DELETE /tasks/{id}`、协作式 100ms
+  分片、`task_*` 指标、端到端测试）。测试 61 → 74。
+- **P1**：OpenAPI/Swagger；目标 CIDR 白名单；IPv6 字面量；请求合并（single-flight）。
 - **P2**：API Key 鉴权；SQLite/Redis 持久化；分布式限流与任务队列；ICMP/HTTP 探测器。

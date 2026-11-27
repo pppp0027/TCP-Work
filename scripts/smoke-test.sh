@@ -55,6 +55,12 @@ for _ in $(seq 1 40); do
     sleep 0.25
 done
 
+section "cancel terminal task (idempotent, expect 200 COMPLETED)"
+curl -sS -w '\nHTTP %{http_code}\n' -X DELETE "${BASE_URL}/api/v1/tasks/${TASK_ID}"
+
+section "cancel unknown task (expect 404 TASK_NOT_FOUND)"
+curl -sS -w '\nHTTP %{http_code}\n' -X DELETE "${BASE_URL}/api/v1/tasks/does-not-exist"
+
 section "validation error (expect 400 INVALID_ARGUMENT)"
 curl -sS -o /tmp/tcp-probe-invalid.json -w 'HTTP %{http_code}\n' \
     -X POST "${BASE_URL}/api/v1/probes" \

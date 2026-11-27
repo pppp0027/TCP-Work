@@ -1,6 +1,7 @@
 package io.github.tcpprobe.probe;
 
 import io.github.tcpprobe.common.BusinessException;
+import io.github.tcpprobe.common.CancellationToken;
 import io.github.tcpprobe.common.ErrorCode;
 import io.github.tcpprobe.config.ProbeProperties;
 import org.junit.jupiter.api.AfterEach;
@@ -8,9 +9,11 @@ import org.junit.jupiter.api.Test;
 import org.springframework.core.task.TaskRejectedException;
 
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
@@ -95,6 +98,68 @@ class ProbeBatchRunnerTest {
         assertThat(results).hasSize(4);
         assertThat(results).allMatch(result -> result.status() == ProbeStatus.ABORTED);
         assertThat(elapsedMs).isLessThan(1000);
+    }
+
+    @Test
+    void abortsEverythingWhenCancelledBeforeStart() {
+        CancellationToken cancellation = new CancellationToken();
+        cancellation.cancel();
+        ProbeBatchRunner runner = new ProbeBatchRunner(
+                (target, options) -> {
+                    throw new AssertionError("must not be called");
+                },
+                pool,
+                ProbeProperties.defaults());
+        List<ProbeTarget> targets = List.of(
+                new ProbeTarget("a.example.com", 443),
+                new ProbeTarget("b.example.com", 443));
+
+        List<ProbeResult> results = runner.run(targets, 1000, null, cancellation);
+
+        assertThat(results).hasSize(2);
+        assertThat(results).allMatch(result -> result.status() == ProbeStatus.ABORTED);
+        assertThat(results).allMatch(result -> result.message().contains("cancelled"));
+    }
+
+    @Test
+    void abortsRemainingTargetsWhenCancelledDuringRun() throws Exception {
+        CountDownLatch started = new CountDownLatch(1);
+        TcpProber slowProber = (target, options) -> {
+            started.countDown();
+            try {
+                Thread.sleep(500);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return ProbeResult.success(target, "127.0.0.1", 0.1, 500.0, 500.0);
+        };
+        ProbeProperties properties = new ProbeProperties(2000, 10000, 2000, 200, 2, 8, 100, 30000);
+        ProbeBatchRunner runner = new ProbeBatchRunner(slowProber, pool, properties);
+        CancellationToken cancellation = new CancellationToken();
+        List<ProbeTarget> targets = IntStream.range(0, 4)
+                .mapToObj(i -> new ProbeTarget("host" + i + ".example.com", 443))
+                .toList();
+        AtomicInteger progress = new AtomicInteger();
+
+        ExecutorService canceller = Executors.newSingleThreadExecutor();
+        try {
+            canceller.submit(() -> {
+                started.await(2, TimeUnit.SECONDS);
+                Thread.sleep(50);
+                cancellation.cancel();
+                return null;
+            });
+
+            List<ProbeResult> results = runner.run(
+                    targets, 2000, ignored -> progress.incrementAndGet(), cancellation);
+
+            assertThat(results).hasSize(4);
+            assertThat(results).allMatch(result -> result.status() == ProbeStatus.ABORTED);
+            assertThat(results).allMatch(result -> result.message().contains("cancelled"));
+            assertThat(progress.get()).isEqualTo(4);
+        } finally {
+            canceller.shutdownNow();
+        }
     }
 
     @Test

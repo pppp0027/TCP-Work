@@ -1,6 +1,7 @@
 package io.github.tcpprobe.probe;
 
 import io.github.tcpprobe.common.BusinessException;
+import io.github.tcpprobe.common.CancellationToken;
 import io.github.tcpprobe.common.ErrorCode;
 import io.github.tcpprobe.config.ProbeProperties;
 import org.slf4j.Logger;
@@ -31,13 +32,21 @@ import java.util.function.Consumer;
  *       so an HTTP thread or task worker is never held longer than the deadline.</li>
  * </ol>
  *
- * Results always preserve input order. The listener is invoked once per finalized
+ * <p>Cancellation is cooperative. Time is waited in short slices so a cancellation
+ * request is observed within {@link #CANCELLATION_POLL_MILLIS} even while a future is
+ * still running. Completed probes keep their real result; unfinished probes are
+ * reported as {@code ABORTED} with a "cancelled by client" message.
+ *
+ * <p>Results always preserve input order. The listener is invoked once per finalized
  * result and is used by async tasks to update their progress counter.
  */
 @Service
 public class ProbeBatchRunner {
 
     private static final Logger log = LoggerFactory.getLogger(ProbeBatchRunner.class);
+
+    /** Upper bound on how long a waiter blocks before re-checking cancellation. */
+    static final long CANCELLATION_POLL_MILLIS = 100;
 
     private final TcpProber prober;
     private final Executor probeExecutor;
@@ -52,6 +61,11 @@ public class ProbeBatchRunner {
     }
 
     public List<ProbeResult> run(List<ProbeTarget> targets, int timeoutMs, Consumer<ProbeResult> listener) {
+        return run(targets, timeoutMs, listener, new CancellationToken());
+    }
+
+    public List<ProbeResult> run(List<ProbeTarget> targets, int timeoutMs,
+                                 Consumer<ProbeResult> listener, CancellationToken cancellation) {
         if (targets.isEmpty()) {
             return List.of();
         }
@@ -60,16 +74,18 @@ public class ProbeBatchRunner {
         Semaphore permits = new Semaphore(properties.batchParallelism());
 
         List<CompletableFuture<ProbeResult>> futures = new ArrayList<>(targets.size());
-        int submitted = submit(targets, options, permits, deadline, futures);
+        int submitted = submit(targets, options, permits, deadline, futures, cancellation);
 
         List<ProbeResult> results = new ArrayList<>(targets.size());
         for (int i = 0; i < submitted; i++) {
-            ProbeResult result = awaitOne(targets.get(i), futures.get(i), deadline);
+            ProbeResult result = awaitOne(targets.get(i), futures.get(i), deadline, cancellation);
             results.add(result);
             notifyListener(listener, result);
         }
+
+        String skippedReason = skippedReason(cancellation);
         for (int i = submitted; i < targets.size(); i++) {
-            ProbeResult result = ProbeResult.aborted(targets.get(i), "batch deadline exceeded before submission");
+            ProbeResult result = ProbeResult.aborted(targets.get(i), skippedReason);
             results.add(result);
             notifyListener(listener, result);
         }
@@ -77,20 +93,13 @@ public class ProbeBatchRunner {
     }
 
     private int submit(List<ProbeTarget> targets, ProbeOptions options, Semaphore permits,
-                       long deadline, List<CompletableFuture<ProbeResult>> futures) {
+                       long deadline, List<CompletableFuture<ProbeResult>> futures,
+                       CancellationToken cancellation) {
         for (int i = 0; i < targets.size(); i++) {
-            long remainingMs = remainingMillis(deadline);
-            if (remainingMs <= 0) {
+            if (cancellation.isCancelled()) {
                 return i;
             }
-            boolean acquired;
-            try {
-                acquired = permits.tryAcquire(remainingMs, TimeUnit.MILLISECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return i;
-            }
-            if (!acquired) {
+            if (!acquirePermit(permits, deadline, cancellation)) {
                 return i;
             }
             ProbeTarget target = targets.get(i);
@@ -112,25 +121,72 @@ public class ProbeBatchRunner {
         return targets.size();
     }
 
-    private ProbeResult awaitOne(ProbeTarget target, CompletableFuture<ProbeResult> future, long deadline) {
-        long remainingMs = Math.max(0, remainingMillis(deadline));
-        try {
-            return future.get(remainingMs, TimeUnit.MILLISECONDS);
-        } catch (TimeoutException e) {
-            future.cancel(true);
-            return ProbeResult.aborted(target, "batch deadline exceeded");
-        } catch (CancellationException e) {
-            return ProbeResult.aborted(target, "probe was cancelled");
-        } catch (ExecutionException e) {
-            Throwable cause = e.getCause() == null ? e : e.getCause();
-            log.warn("probe for {} failed unexpectedly", target, cause);
-            return ProbeResult.failure(target, ProbeStatus.IO_ERROR, null, 0.0, 0.0, 0.0,
-                    "probe failed: " + cause.getMessage());
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            future.cancel(true);
-            return ProbeResult.aborted(target, "interrupted while waiting for probe");
+    /**
+     * Acquires a permit in bounded slices so cancellation and the batch deadline are
+     * observed even while the batch is blocked on backpressure.
+     */
+    private static boolean acquirePermit(Semaphore permits, long deadline, CancellationToken cancellation) {
+        while (true) {
+            if (cancellation.isCancelled()) {
+                return false;
+            }
+            long remainingMs = remainingMillis(deadline);
+            if (remainingMs <= 0) {
+                return false;
+            }
+            try {
+                if (permits.tryAcquire(Math.min(remainingMs, CANCELLATION_POLL_MILLIS), TimeUnit.MILLISECONDS)) {
+                    return true;
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
         }
+    }
+
+    private ProbeResult awaitOne(ProbeTarget target, CompletableFuture<ProbeResult> future,
+                                 long deadline, CancellationToken cancellation) {
+        while (true) {
+            long remainingMs = remainingMillis(deadline);
+            long sliceMs = Math.max(0, Math.min(remainingMs, CANCELLATION_POLL_MILLIS));
+            try {
+                // If the future already completed, this returns the real result even when
+                // cancellation was requested a moment ago; completed work is not discarded.
+                return future.get(sliceMs, TimeUnit.MILLISECONDS);
+            } catch (TimeoutException e) {
+                if (cancellation.isCancelled()) {
+                    future.cancel(true);
+                    return ProbeResult.aborted(target, "cancelled by client");
+                }
+                if (remainingMs <= 0) {
+                    future.cancel(true);
+                    return ProbeResult.aborted(target, "batch deadline exceeded");
+                }
+                // Slice expired; loop to re-check cancellation and the deadline.
+            } catch (CancellationException e) {
+                return ProbeResult.aborted(target, "probe was cancelled");
+            } catch (ExecutionException e) {
+                Throwable cause = e.getCause() == null ? e : e.getCause();
+                log.warn("probe for {} failed unexpectedly", target, cause);
+                return ProbeResult.failure(target, ProbeStatus.IO_ERROR, null, 0.0, 0.0, 0.0,
+                        "probe failed: " + cause.getMessage());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                future.cancel(true);
+                return ProbeResult.aborted(target, "interrupted while waiting for probe");
+            }
+        }
+    }
+
+    private static String skippedReason(CancellationToken cancellation) {
+        if (cancellation.isCancelled()) {
+            return "cancelled by client";
+        }
+        if (Thread.currentThread().isInterrupted()) {
+            return "interrupted while submitting probes";
+        }
+        return "batch deadline exceeded before submission";
     }
 
     private static long remainingMillis(long deadline) {

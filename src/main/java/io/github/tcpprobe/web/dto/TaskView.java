@@ -11,6 +11,7 @@ import java.util.List;
 public record TaskView(
         String taskId,
         TaskStatus status,
+        boolean cancelRequested,
         int total,
         int completed,
         int timeoutMs,
@@ -26,6 +27,7 @@ public record TaskView(
         return new TaskView(
                 task.id(),
                 task.status(),
+                task.isCancellationRequested(),
                 task.targets().size(),
                 task.completedCount(),
                 task.timeoutMs(),

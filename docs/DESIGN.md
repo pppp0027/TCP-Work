@@ -138,7 +138,7 @@ record ProbeResult(
 
 异步任务 `ProbeTask` 是可变对象：
 
-- `AtomicReference<TaskStatus>`：状态迁移 `PENDING → RUNNING → COMPLETED/PARTIAL/FAILED`
+- `AtomicReference<TaskStatus>`：状态迁移 `PENDING → RUNNING → COMPLETED/PARTIAL/FAILED/CANCELLED`
 - `AtomicInteger completed`：轮询进度
 - `volatile List<ProbeResult> results`：完成后一次性发布
 - `volatile Instant startedAt/finishedAt`：生命周期时间戳
@@ -347,6 +347,8 @@ sequenceDiagram
 | --- | --- |
 | 同步探测完成（即使目标全部失败） | `200` |
 | 异步任务已受理 | `202` |
+| 取消 RUNNING 任务（已受理） | `202` |
+| 取消 PENDING / 终态任务 | `200` |
 | 参数不合法 | `400` |
 | 任务不存在/过期 | `404` |
 | 限流 | `429` + `Retry-After` |
@@ -354,6 +356,45 @@ sequenceDiagram
 | 未预期异常 | `500` |
 
 **探测失败不是 HTTP 失败**：目标拒绝连接仍然是 `200`，因为探测任务本身成功执行了。
+
+### 7.5 任务取消
+
+异步任务支持协作式取消：`DELETE /api/v1/tasks/{id}`。
+
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING
+    PENDING --> CANCELLED : DELETE（CAS）
+    PENDING --> RUNNING : worker 开始
+    RUNNING --> CANCELLED : worker 观察令牌
+    RUNNING --> COMPLETED
+    RUNNING --> PARTIAL
+    RUNNING --> FAILED
+    COMPLETED --> [*]
+    PARTIAL --> [*]
+    FAILED --> [*]
+    CANCELLED --> [*]
+```
+
+状态所有权规则：
+
+- `PENDING`：取消线程可以 CAS 到 `CANCELLED`；已排队的 runnable 启动后
+  `markRunning` 失败并直接退出，不会发起探测。
+- `RUNNING`：取消只设置 `CancellationToken`；**只有 worker** 发布终态，
+  避免 cancel/complete 写竞争。
+- 终态：不可变；重复取消幂等。
+
+取消延迟：
+
+| 场景 | 行为 | 延迟 |
+| --- | --- | --- |
+| `PENDING` | 立即 CAS | 0 |
+| `RUNNING`，等待结果 | 100ms 分片检查令牌 | ≤100ms |
+| 阻塞在 `Socket.connect` | future 被取消，socket 等自身超时 | ≤`timeoutMs`（上限 10s） |
+
+已完成的目标保留真实结果；未完成目标标记 `ABORTED("cancelled by client")`；任务终态为
+`CANCELLED`（优先于 `PARTIAL`）。不主动关闭正在连接的 socket：`CompletableFuture`
+不暴露底层资源，且后续若启用请求合并，强杀会波及其他等待同一探测结果的请求。
 
 ---
 
@@ -408,7 +449,7 @@ ConcurrentHashMap<String, ProbeTask>
 
 | 条件 | 行为 |
 | --- | --- |
-| 已完成且 `finishedAt < now - ttl` | 删除 |
+| 已终态（含 `CANCELLED`）且 `finishedAt < now - ttl` | 删除 |
 | 未完成且 `createdAt < now - 4*ttl` | 视为遗留任务删除并告警 |
 | `size > maxTasks` | 优先淘汰最老的已完成任务；运行中任务不淘汰 |
 
@@ -435,6 +476,9 @@ O(n log n) 的淘汰只在容量触顶时发生，是对“零外部依赖”的
 | `probe_requests_total` | Counter | `status` | 各状态探测数量 |
 | `probe_duration_seconds` | Timer | `status` | 探测耗时分布 |
 | `probe_inflight` | Gauge | - | 当前执行中的探测数 |
+| `task_cancel_requests_total` | Counter | - | 取消请求数 |
+| `task_cancelled_total` | Counter | - | 进入 `CANCELLED` 的任务数 |
+| `task_cancel_latency_seconds` | Timer | - | 从取消请求到 `CANCELLED` 的耗时 |
 
 标签基数固定为 9 个状态值，预注册 Counter/Timer，避免每次探测查表。
 Actuator 暴露 `health,info,metrics,prometheus`。
@@ -468,25 +512,26 @@ Actuator 暴露 `health,info,metrics,prometheus`。
 | 纯单元 | `HostValidatorTest` | 主机名/IPv4/纯数字点分边界，30 个用例 |
 | 纯单元 | `TokenBucketTest` | 注入时钟，无 sleep，覆盖突发/补充/上限/Retry-After |
 | 纯单元 | `InMemoryTaskStoreTest` | 固定时钟验证 TTL、遗留任务、容量淘汰 |
-| 纯单元 | `ProbeTaskTest` | `COMPLETED` / `PARTIAL` / `FAILED` 状态判定 |
+| 纯单元 | `ProbeTaskTest` | `COMPLETED` / `PARTIAL` / `FAILED` / `CANCELLED` 状态机与状态所有权 |
 | 组件 | `SocketTcpProberTest` | 本地 `ServerSocket` 验证成功/拒绝；mock DNS executor 验证 `DNS_FAILURE`/`DNS_TIMEOUT` |
-| 组件 | `ProbeBatchRunnerTest` | 顺序、并发上限、进度回调、批次 deadline 截断、线程池饱和 503 |
-| 组件 | `TaskServiceTest` | 提交饱和 → `503`、正常完成与任务存储 |
-| 端到端 | `ProbeApiIntegrationTest` | 随机端口启动完整应用，真实 HTTP 验证同步/异步/校验/畸形 JSON/404 |
+| 组件 | `ProbeBatchRunnerTest` | 顺序、并发上限、进度回调、deadline 截断、饱和 503、协作式取消 |
+| 组件 | `TaskServiceTest` | 提交饱和 → `503`、正常完成、取消 PENDING/RUNNING/终态、任务不存在 |
+| 端到端 | `ProbeApiIntegrationTest` | 随机端口启动完整应用，真实 HTTP 验证同步/异步/校验/畸形 JSON/404/DELETE 幂等 |
 | 端到端 | `RateLimitIntegrationTest` | 低容量配置下验证 429、`Retry-After`、API Key 分桶隔离、健康端点不受影响 |
+| 端到端 | `TaskCancellationIntegrationTest` | 慢探测下 `DELETE` → `202` → 轮询到 `CANCELLED` + `ABORTED` |
 
 设计取舍：
 
 - **不依赖外网**：连接测试全部指向本地回环地址；
 - **DNS 失败用 mock**：本机 WSL 的 DNS 会把 `.invalid` 通配解析到 `198.18.0.14`，
   真实 DNS 失败无法稳定复现，因此对解析器做 mock，验证的是错误映射逻辑；
-- 时间等待只出现在并发交叠与异步轮询测试中（25ms / 50ms，以及 deadline 用例的 300ms 慢探测器）；
-  限流和 TTL 测试均通过注入时钟完成，无 flaky sleep。
+- 时间等待只出现在并发交叠、异步轮询与取消分片测试中（25ms / 50ms / 20ms，以及
+  deadline 用例的 300ms、取消用例的 500ms–1s 慢探测器）；限流和 TTL 测试均通过注入时钟完成。
 
 运行：
 
 ```bash
-./mvnw test     # 61 tests
+./mvnw test     # 74 tests
 ```
 
 ---
@@ -532,6 +577,12 @@ Actuator 暴露 `health,info,metrics,prometheus`。
 - **背景**：批量探测的最坏耗时随目标数增长。
 - **决策**：每批次共享 deadline，超时目标标记 `ABORTED`，任务状态 `PARTIAL`。
 - **代价**：调用方可能拿到部分结果；换来 HTTP/任务线程有确定的上限。
+
+### ADR-009 任务取消采用协作式
+- **背景**：异步任务提交后需要可止损；`CompletableFuture.cancel(true)` 不会中断正在执行的 socket。
+- **决策**：`CancellationToken` + 100ms 分片检查；`PENDING` 直接 CAS 到 `CANCELLED`，
+  `RUNNING` 只设置令牌，由 worker 发布终态。
+- **代价**：取消延迟最长 `timeoutMs`；换来无竞态的状态机，并与共享探测/请求合并兼容。
 
 ---
 
@@ -585,7 +636,8 @@ XFF 可以被客户端伪造。默认使用 TCP 连接的 `remoteAddr`；只有�
 **Q12：一个任务的结果什么时候算 `COMPLETED`、什么时候算 `PARTIAL`？**
 所有目标都有最终结论（SUCCESS 或 REFUSED/TIMEOUT 等）→ `COMPLETED`；
 只要有目标因批次 deadline 被标记 `ABORTED` → `PARTIAL`；
-任务级异常（线程池饱和、内部错误）→ `FAILED`。
+任务级异常（线程池饱和、内部错误）→ `FAILED`；
+客户端取消 → `CANCELLED`（优先于 `PARTIAL`）。
 
 **Q13：如何优雅停机？**
 Tomcat 停止接收新请求并等待进行中的请求；线程池 `waitForTasksToCompleteOnShutdown` 等待任务；
@@ -601,6 +653,11 @@ Tomcat 停止接收新请求并等待进行中的请求；线程池 `waitForTask
 3. `/readyz` 增加依赖检查；
 4. 任务执行改为队列消费（如 Redis Stream/Kafka），避免多实例重复执行。
 
+**Q16：任务取消是怎么实现的？为什么不是强杀 socket？**
+`DELETE` 只设置 `CancellationToken`；`PENDING` 直接 CAS 到 `CANCELLED`，`RUNNING` 由 worker
+在 100ms 分片检查点观察到后停止提交/等待，未完成目标标记 `ABORTED`。强杀 socket 需要持有
+底层连接，且会与共享探测（single-flight）冲突；协作式取消的延迟被单目标超时约束，仍然有界。
+
 ---
 
 ## 15. 已知限制
@@ -612,6 +669,8 @@ Tomcat 停止接收新请求并等待进行中的请求；线程池 `waitForTask
 5. `/actuator` 未鉴权，生产应限制访问来源。
 6. 限流是单机、按 IP/Key 的粗粒度控制，不是分布式配额。
 7. 异步任务在进程停机时可能中断，且没有重试/恢复机制。
+8. 取消是协作式的：任务状态约 100ms 内变为 `CANCELLED`，但已阻塞的 socket 要等自身超时
+   才释放线程（最长 `timeoutMs`，上限 10s）。
 
 ## 16. 演进路线
 

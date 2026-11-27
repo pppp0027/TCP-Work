@@ -159,6 +159,31 @@ class ProbeApiIntegrationTest {
         assertThat(response.getBody().path("code").asText()).isEqualTo("TASK_NOT_FOUND");
     }
 
+    @Test
+    void deletingTerminalTaskIsIdempotent() throws InterruptedException {
+        ResponseEntity<JsonNode> submitted = rest.postForEntity(
+                "/api/v1/tasks", body("127.0.0.1", listener.getLocalPort(), null), JsonNode.class);
+        String taskId = submitted.getBody().path("taskId").asText();
+        JsonNode terminal = pollUntilTerminal(taskId);
+        assertThat(terminal.path("status").asText()).isEqualTo("COMPLETED");
+
+        ResponseEntity<JsonNode> response = rest.exchange(
+                "/api/v1/tasks/" + taskId, HttpMethod.DELETE, null, JsonNode.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody().path("status").asText()).isEqualTo("COMPLETED");
+        assertThat(response.getBody().path("cancelRequested").asBoolean()).isFalse();
+    }
+
+    @Test
+    void deletingUnknownTaskReturns404() {
+        ResponseEntity<JsonNode> response = rest.exchange(
+                "/api/v1/tasks/does-not-exist", HttpMethod.DELETE, null, JsonNode.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(response.getBody().path("code").asText()).isEqualTo("TASK_NOT_FOUND");
+    }
+
     private Map<String, Object> body(String host, int port, Integer timeoutMs) {
         Map<String, Object> request = new java.util.LinkedHashMap<>();
         request.put("targets", List.of(Map.of("host", host, "port", port)));
